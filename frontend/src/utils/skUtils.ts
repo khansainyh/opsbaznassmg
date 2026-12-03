@@ -212,6 +212,10 @@ export function formatFullSKNumber(
   const finalVersion = versionOverride !== undefined ? versionOverride : parseSKNumber(skNumber).version;
   const skFormatted = formatSKNumber(base, finalVersion);
 
+  if (category?.trim().toUpperCase() === 'KUA') {
+    return `${skFormatted} - SK.KUA / A.1 / BAZNAS - SMG / ${romanMonth}/${year}`;
+  }
+
   return `${skFormatted} -SK / A.1 / BAZNAS - SMG / ${romanMonth}/${year}`;
 }
 

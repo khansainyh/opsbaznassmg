@@ -1803,19 +1803,14 @@ export default function DatabaseUPZ() {
 
     <!-- HALAMAN 3: LAMPIRAN -->
     <div class="page-break" style="page-break-before: always; clear: both;">
-        <table style="width: 100%; font-size: 11.5pt; font-family: Arial, sans-serif; border-collapse: collapse; border: none; vertical-align: top;">
-            <tr>
-                <td style="width: 110px; border: none; padding: 1px 0; font-weight: bold; vertical-align: top;">LAMPIRAN</td>
-                <td style="width: 15px; border: none; padding: 1px 0; font-weight: bold; text-align: center; vertical-align: top;">:</td>
-                <td style="border: none; padding: 1px 0; vertical-align: top; text-align: justify; line-height: 1.25;">
-                    Keputusan Ketua BAZNAS Kota Semarang<br>
-                    Nomor : ${history.skNumber} -SK / A.1 / BAZNAS - SMG / ${getRomanMonth(chosenDate.getMonth() + 1)} / ${chosenDate.getFullYear()}<br>
-                    Tentang<br>
-                    PENGANGKATAN ${tipePerubahan ? tipePerubahan + ' ' : ''}PENGURUS UNIT PENGUMPUL ZAKAT (UPZ)<br>
-                    ${upzTitleName} PERIODE ${periodeTahun}
-                </td>
-            </tr>
-        </table>
+        <div style="width: 100%; font-size: 11.5pt; font-family: Arial, sans-serif; line-height: 1.25; text-align: left;">
+            <span class="bold">LAMPIRAN :</span><br>
+            Keputusan Ketua BAZNAS Kota Semarang<br>
+            Nomor : ${history.skNumber} -SK / A.1 / BAZNAS - SMG / ${getRomanMonth(chosenDate.getMonth() + 1)} / ${chosenDate.getFullYear()}<br>
+            Tentang<br>
+            PENGANGKATAN ${tipePerubahan ? tipePerubahan + ' ' : ''}PENGURUS UNIT PENGUMPUL ZAKAT (UPZ)<br>
+            ${upzTitleName} PERIODE ${periodeTahun}
+        </div>
 
         <div class="text-center uppercase" style="margin-top: 15px; margin-bottom: 12px; line-height: 1.25; font-size: 11.5pt;">
             SUSUNAN PENGURUS UNIT PENGUMPUL ZAKAT (UPZ)<br>
@@ -2108,19 +2103,14 @@ export default function DatabaseUPZ() {
 
     <!-- HALAMAN 3: LAMPIRAN -->
     <div class="page-break" style="page-break-before: always; clear: both;">
-        <table style="width: 100%; font-size: 11.5pt; font-family: Arial, sans-serif; border-collapse: collapse; border: none; vertical-align: top;">
-            <tr>
-                <td style="width: 110px; border: none; padding: 1px 0; font-weight: bold; vertical-align: top;">LAMPIRAN</td>
-                <td style="width: 15px; border: none; padding: 1px 0; font-weight: bold; text-align: center; vertical-align: top;">:</td>
-                <td style="border: none; padding: 1px 0; vertical-align: top; text-align: justify; line-height: 1.25;">
-                    Keputusan Ketua BAZNAS Kota Semarang<br>
-                    Nomor : ${history.skNumber} -SK / A.1 / BAZNAS - SMG / ${getRomanMonth(chosenDate.getMonth() + 1)} / ${chosenDate.getFullYear()}<br>
-                    Tentang<br>
-                    PENGANGKATAN ${tipePerubahan ? tipePerubahan + ' ' : ''}PENGURUS UNIT PENGUMPUL ZAKAT (UPZ)<br>
-                    ${upzTitleName} PERIODE ${periodeTahun}
-                </td>
-            </tr>
-        </table>
+        <div style="width: 100%; font-size: 11.5pt; font-family: Arial, sans-serif; line-height: 1.25; text-align: left;">
+            <span class="bold">LAMPIRAN :</span><br>
+            Keputusan Ketua BAZNAS Kota Semarang<br>
+            Nomor : ${history.skNumber} -SK / A.1 / BAZNAS - SMG / ${getRomanMonth(chosenDate.getMonth() + 1)} / ${chosenDate.getFullYear()}<br>
+            Tentang<br>
+            PENGANGKATAN ${tipePerubahan ? tipePerubahan + ' ' : ''}PENGURUS UNIT PENGUMPUL ZAKAT (UPZ)<br>
+            ${upzTitleName} PERIODE ${periodeTahun}
+        </div>
 
         <div class="text-center uppercase" style="margin-top: 15px; margin-bottom: 12px; line-height: 1.25; font-size: 11.5pt;">
             SUSUNAN PENGURUS UNIT PENGUMPUL ZAKAT (UPZ)<br>
@@ -2171,10 +2161,14 @@ export default function DatabaseUPZ() {
 
     if (!isMasjidCategory(upz.category)) {
       const isKecamatan = upz.category === 'Kecamatan' || upz.category === 'Pemerintah Kecamatan' || upz.category === 'Pemerintahan Kecamatan';
+      const isKUA = (upz.category || '').trim().toUpperCase() === 'KUA';
       const upzTitleName = upz.name.toUpperCase();
       const upzTextName = upz.name;
       const usulanPimpinan = isKecamatan ? `Camat ${upz.kecamatan}` : `Kepala ${upz.name}`;
       const tingkatText = isKecamatan ? "Tingkat Kecamatan se-Kota Semarang" : "Tingkat Kota Semarang";
+      const fullSKNumber = isKUA
+        ? `${history.skNumber} - SK.KUA / A.1 / BAZNAS - SMG / ${getRomanMonth(chosenDate.getMonth() + 1)} / ${chosenDate.getFullYear()}`
+        : `${history.skNumber} -SK / A.1 / BAZNAS - SMG / ${getRomanMonth(chosenDate.getMonth() + 1)} / ${chosenDate.getFullYear()}`;
 
       return `<!DOCTYPE html>
 <html lang="id">
@@ -2282,7 +2276,7 @@ export default function DatabaseUPZ() {
         <div class="text-center uppercase" style="line-height: 1.3; margin-bottom: 18px; font-size: 12pt;">
             <span class="bold">KEPUTUSAN</span><br>
             <span class="bold">KETUA BADAN AMIL ZAKAT NASIONAL (BAZNAS) KOTA SEMARANG</span><br>
-            NOMOR ${history.skNumber} -SK / A.1 / BAZNAS - SMG / ${getRomanMonth(chosenDate.getMonth() + 1)} / ${chosenDate.getFullYear()}<br>
+            NOMOR ${fullSKNumber}<br>
 
             <div style="margin: 8px 0;">TENTANG</div>
 
@@ -2369,7 +2363,7 @@ export default function DatabaseUPZ() {
             <td class="col-title">KEEMPAT</td>
             <td class="col-colon">:</td>
             <td class="col-content">
-                Segala biaya yang ditimbulkan akibat diterbitkannya Surat Keputusan ini dibebankan pada Anggaran Badan Amil Zakat Nasional (BAZNAS) Kota Semarang melalui Amil sebesar 5 % (Lima persen) dari Perolehan yang dihimpun dimasing-masing UPZ ${upzTextName}.
+                Segala biaya yang ditimbulkan akibat diterbitkannya Surat Keputusan ini dibebankan pada Anggaran Badan Amil Zakat Nasional (BAZNAS) Kota Semarang melalui Amil sebesar ${isKUA ? '10 % (Sepuluh persen)' : '5 % (Lima persen)'} dari Perolehan yang dihimpun dimasing-masing UPZ ${upzTextName}.
             </td>
         </tr>
         <tr>
@@ -2417,19 +2411,14 @@ export default function DatabaseUPZ() {
 
     <!-- HALAMAN 3: LAMPIRAN -->
     <div class="page-break" style="page-break-before: always; clear: both;">
-        <table style="width: 100%; font-size: 11.5pt; font-family: Arial, sans-serif; border-collapse: collapse; border: none; vertical-align: top;">
-            <tr>
-                <td style="width: 110px; border: none; padding: 1px 0; font-weight: bold; vertical-align: top;">LAMPIRAN</td>
-                <td style="width: 15px; border: none; padding: 1px 0; font-weight: bold; text-align: center; vertical-align: top;">:</td>
-                <td style="border: none; padding: 1px 0; vertical-align: top; text-align: justify; line-height: 1.25;">
-                    Keputusan Ketua BAZNAS Kota Semarang<br>
-                    Nomor : ${history.skNumber} -SK / A.1 / BAZNAS - SMG / ${getRomanMonth(chosenDate.getMonth() + 1)} / ${chosenDate.getFullYear()}<br>
-                    Tentang<br>
-                    PENGANGKATAN ${tipePerubahan ? tipePerubahan + ' ' : ''}PENGURUS UNIT PENGUMPUL ZAKAT (UPZ)<br>
-                    ${upzTitleName} KOTA SEMARANG PERIODE ${periodeTahun}
-                </td>
-            </tr>
-        </table>
+        <div style="width: 100%; font-size: 11.5pt; font-family: Arial, sans-serif; line-height: 1.25; text-align: left;">
+            <span class="bold">LAMPIRAN :</span><br>
+            Keputusan Ketua BAZNAS Kota Semarang<br>
+            Nomor : ${fullSKNumber}<br>
+            Tentang<br>
+            PENGANGKATAN ${tipePerubahan ? tipePerubahan + ' ' : ''}PENGURUS UNIT PENGUMPUL ZAKAT (UPZ)<br>
+            ${upzTitleName} KOTA SEMARANG PERIODE ${periodeTahun}
+        </div>
 
         <div class="text-center uppercase" style="margin-top: 15px; margin-bottom: 12px; line-height: 1.25; font-size: 11.5pt;">
             SUSUNAN PENGURUS<br>
