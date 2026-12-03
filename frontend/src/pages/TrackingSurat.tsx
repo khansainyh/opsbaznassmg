@@ -3,7 +3,8 @@ import axios from 'axios';
 import {
   Search, Filter, Calendar, FileText, Clock, CheckCircle2,
   ChevronLeft, ChevronRight, User, Eye, X, MapPin, Tag, ExternalLink,
-  Send, Edit3, Sliders, ShieldCheck, Zap, RotateCcw, AlertCircle, Check
+  Send, Edit3, Sliders, ShieldCheck, Zap, RotateCcw, AlertCircle, Check,
+  Phone, MessageCircle
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { cn } from '../lib/utils';
@@ -144,6 +145,18 @@ function toGDriveEmbedUrl(link: string): string | null {
   const openMatch = link.match(/[?&]id=([^&]+)/);
   if (openMatch) return `https://drive.google.com/file/d/${openMatch[1]}/preview`;
   return null;
+}
+
+function getWhatsAppLink(phone?: string): string | null {
+  if (!phone) return null;
+  let digits = phone.replace(/[^0-9]/g, '');
+  if (!digits || digits.length < 8) return null;
+  if (digits.startsWith('0')) {
+    digits = '62' + digits.slice(1);
+  } else if (digits.startsWith('8')) {
+    digits = '62' + digits;
+  }
+  return `https://wa.me/${digits}`;
 }
 
 export default function TrackingSurat({ data, onUpdate }: TrackingSuratProps) {
@@ -821,6 +834,40 @@ export default function TrackingSurat({ data, onUpdate }: TrackingSuratProps) {
                     <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em] border-b border-slate-100 pb-2">Informasi Pengirim</h4>
                     <InfoRow icon={<User className="size-4 text-slate-400"/>} label="Nama Instansi" value={selectedSurat.namaInstansi || 'Perorangan'} />
                     <InfoRow icon={<User className="size-4 text-slate-400"/>} label="Pimpinan Organisasi" value={selectedSurat.pimpinanOrganisasi || '—'} />
+                    <InfoRow
+                      icon={<User className="size-4 text-slate-400"/>}
+                      label="Yang Mengajukan"
+                      value={selectedSurat.yangMengajukan || selectedSurat.yang_mengajukan || '—'}
+                    />
+                    {(() => {
+                      const phoneRaw = selectedSurat.noTelpon || selectedSurat.no_telpon || '';
+                      const waUrl = getWhatsAppLink(phoneRaw);
+                      return (
+                        <div className="flex items-start gap-3">
+                          <div className="mt-0.5 shrink-0">
+                            <Phone className="size-4 text-slate-400" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">No. yang Bisa Dihubungi</p>
+                            <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                              <p className="text-sm font-bold text-slate-900">{phoneRaw.trim() || '—'}</p>
+                              {waUrl && (
+                                <a
+                                  href={waUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold transition-colors shadow-xs"
+                                  title="Chat via WhatsApp"
+                                >
+                                  <MessageCircle className="size-3.5" />
+                                  WhatsApp
+                                </a>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
                     <InfoRow icon={<MapPin className="size-4 text-slate-400"/>} label="Alamat"
                       value={[selectedSurat.alamat, selectedSurat.kelurahan, selectedSurat.kecamatan].filter(Boolean).join(', ')} />
                   </div>

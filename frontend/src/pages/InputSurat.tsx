@@ -45,8 +45,10 @@ export interface Surat {
   kecamatan?: string;
   keperluan: string;
   noTelpon?: string;
+  no_telpon?: string;
   jamPengajuan?: string;
   yangMengajukan?: string;
+  yang_mengajukan?: string;
   arsip?: string;
   status: 'Registrasi' | 'Scan Surat' | 'Review Kabag Admin' | 'Review Kepala Pelaksana' | 'Review Pimpinan' | 'Penugasan Kepala Pelaksana' | 'Selesai' | 'Arsip' | 'Ditolak';
   fileGdriveId?: string;
