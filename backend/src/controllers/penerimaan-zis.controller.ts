@@ -1,9 +1,11 @@
 import { Request, Response } from 'express';
 import prisma from '../utils/prisma';
 import { Prisma } from '@prisma/client';
+import { DEFAULT_FISCAL_YEAR, getFiscalYear } from '../middlewares/fiscalYear';
 
 export const getPenerimaanZis = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const page = parseInt(req.query.page as string) || 1;
     const limit = parseInt(req.query.limit as string) || 25;
     const isAll = req.query.all === 'true';
@@ -15,6 +17,7 @@ export const getPenerimaanZis = async (req: Request, res: Response) => {
     const statusSimbaFilter = ((req.query.statusSimba || req.query.simbaFilter) as string || '').trim();
 
     const baseWhere: any = {
+      tahun_anggaran: fiscalYear,
       status_simba: { not: 'FAILED' },
       NOT: [
         { no_kuitansi: { contains: 'Gagal' } },
@@ -43,7 +46,7 @@ export const getPenerimaanZis = async (req: Request, res: Response) => {
 
     if (rkatIdFilter && rkatIdFilter !== 'all' && rkatIdFilter !== 'Semua') {
       const matchedRkat = await prisma.rkatPengumpulan.findFirst({
-        where: { OR: [{ id: rkatIdFilter }, { no: rkatIdFilter }] }
+        where: { tahun_anggaran: fiscalYear, OR: [{ id: rkatIdFilter }, { no: rkatIdFilter }] }
       });
       if (matchedRkat) {
         const mappedKodes = Object.keys(PROGRAM_KODE_TO_RKAT_MAP).filter(
@@ -119,6 +122,7 @@ export const getPenerimaanZis = async (req: Request, res: Response) => {
       }),
       prisma.penerimaanZis.count({
         where: {
+          tahun_anggaran: fiscalYear,
           status_simba: 'PENDING',
           NOT: [
             { no_kuitansi: { contains: 'Gagal' } },
@@ -143,7 +147,9 @@ export const getPenerimaanZis = async (req: Request, res: Response) => {
     const totalPages = isAll ? 1 : Math.ceil(totalRecords / limit);
     const totalNominal = Number(aggregateSum._sum.nominal || 0);
 
-    const allRkats = await prisma.rkatPengumpulan.findMany();
+    const allRkats = await prisma.rkatPengumpulan.findMany({
+      where: { tahun_anggaran: fiscalYear }
+    });
     const rkatMap = new Map<string, any>();
     allRkats.forEach(r => {
       rkatMap.set(r.id, r);
@@ -304,6 +310,7 @@ export const getPenerimaanZis = async (req: Request, res: Response) => {
 
 export const createPenerimaanZis = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const {
       no_kuitansi, muzakki_id, rkat_id, upz_id, kode_program, jenis_program, bank_account_id, nominal,
       metode_pembayaran, tanggal_pembayaran, keterangan, coa_code, no_transaksi_simba
@@ -318,9 +325,9 @@ export const createPenerimaanZis = async (req: Request, res: Response) => {
     const generatedKuitansi = no_kuitansi || `BSZ-${Date.now()}`;
 
     const result = await prisma.$transaction(async (tx) => {
-      // 1. Check if kuitansi number is unique
+      // 1. Check if kuitansi number is unique within fiscalYear
       const existingKuitansi = await tx.penerimaanZis.findUnique({
-        where: { no_kuitansi: generatedKuitansi }
+        where: { no_kuitansi_tahun_anggaran: { no_kuitansi: generatedKuitansi, tahun_anggaran: fiscalYear } }
       });
       if (existingKuitansi) {
         throw new Error(`Nomor kuitansi/BSZ ${generatedKuitansi} sudah terdaftar!`);
@@ -336,7 +343,7 @@ export const createPenerimaanZis = async (req: Request, res: Response) => {
         const mapInfo = PROGRAM_KODE_TO_RKAT_MAP[kode_program];
         if (mapInfo.rkat_no) {
           const matchedRkat = await tx.rkatPengumpulan.findFirst({
-            where: { OR: [{ no: mapInfo.rkat_no }, { id: mapInfo.rkat_no }] }
+            where: { tahun_anggaran: fiscalYear, OR: [{ no: mapInfo.rkat_no }, { id: mapInfo.rkat_no }] }
           });
           if (matchedRkat) effectiveRkatId = matchedRkat.id;
         }
@@ -387,7 +394,8 @@ export const createPenerimaanZis = async (req: Request, res: Response) => {
         data: {
           rkat_id: rkat_id || null,
           tanggal: tanggal_pembayaran ? new Date(tanggal_pembayaran) : new Date(),
-          keterangan: formattedKeterangan
+          keterangan: formattedKeterangan,
+          tahun_anggaran: fiscalYear
         }
       });
 
@@ -481,8 +489,10 @@ export const createPenerimaanZis = async (req: Request, res: Response) => {
         }
 
         if (mappedKategoriRule) {
-          // Query all mapping rules to find matches
-          const mappings = await tx.penerimaanMapping.findMany();
+          // Query all mapping rules for active fiscalYear to find matches
+          const mappings = await tx.penerimaanMapping.findMany({
+            where: { tahun_anggaran: fiscalYear }
+          });
           let mapping = mappings.find(m => {
             if (!m.coa_codes) return false;
             const codes = m.coa_codes.split(',').map(c => c.trim());
@@ -614,7 +624,8 @@ export const createPenerimaanZis = async (req: Request, res: Response) => {
           tanggal_pembayaran: tanggal_pembayaran ? new Date(tanggal_pembayaran) : new Date(),
           keterangan: formattedKeterangan,
           status_simba: (no_transaksi_simba && String(no_transaksi_simba).trim().length > 0) ? 'SYNCED' : 'PENDING',
-          transaksi_id: realisasiTrx.transaksi_id
+          transaksi_id: realisasiTrx.transaksi_id,
+          tahun_anggaran: fiscalYear
         },
         include: {
           muzakki: true,
@@ -849,7 +860,7 @@ export const updatePenerimaanZis = async (req: Request, res: Response) => {
         targetJenisProgram = targetJenisProgram || mapInfo.jenis;
         if (!targetRkatId && req.body.rkat_id === undefined && mapInfo.rkat_no) {
           const matchedRkat = await tx.rkatPengumpulan.findFirst({
-            where: { OR: [{ no: mapInfo.rkat_no }, { id: mapInfo.rkat_no }] }
+            where: { tahun_anggaran: existing.tahun_anggaran, OR: [{ no: mapInfo.rkat_no }, { id: mapInfo.rkat_no }] }
           });
           if (matchedRkat) targetRkatId = matchedRkat.id;
         }
@@ -1039,14 +1050,16 @@ export const PROGRAM_KODE_TO_RKAT_MAP: Record<string, { rkat_no: string | null; 
 
 export const getRekapitulasiBulananZis = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const month = req.query.month ? Number(req.query.month) : (req.query.bulan ? Number(req.query.bulan) : new Date().getMonth() + 1);
-    const year = req.query.year ? Number(req.query.year) : (req.query.tahun ? Number(req.query.tahun) : new Date().getFullYear());
+    const year = req.query.year ? Number(req.query.year) : (req.query.tahun ? Number(req.query.tahun) : fiscalYear);
 
     const startDate = new Date(year, month - 1, 1, 0, 0, 0);
     const endDate = new Date(year, month, 0, 23, 59, 59);
 
     const list = await prisma.penerimaanZis.findMany({
       where: {
+        tahun_anggaran: fiscalYear,
         tanggal_pembayaran: {
           gte: startDate,
           lte: endDate
@@ -1215,6 +1228,7 @@ export const getRekapitulasiBulananZis = async (req: Request, res: Response) => 
 
 export const migratePenerimaanZis = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const { transactions, options } = req.body;
 
     if (!transactions || !Array.isArray(transactions) || transactions.length === 0) {
@@ -1228,25 +1242,30 @@ export const migratePenerimaanZis = async (req: Request, res: Response) => {
     let failedCount = 0;
     const errors: any[] = [];
 
-    let bankAccounts = await prisma.bankAccount.findMany();
+    let bankAccounts = await prisma.bankAccount.findMany({
+      where: { tahun_anggaran: fiscalYear }
+    });
     if (!bankAccounts || bankAccounts.length === 0) {
-      // Create fallback default BankAccount if table is empty
+      // Create fallback default BankAccount if table is empty for this fiscalYear
       const defaultBank = await prisma.bankAccount.create({
         data: {
-          account_id: 'kas_utama',
+          account_id: fiscalYear === DEFAULT_FISCAL_YEAR ? 'kas_utama' : `kas_utama_${fiscalYear}`,
           nama_akun: 'Kas Utama / Penerimaan ZIS',
           tipe_kas: 'TUNAI',
           kelompok_dana: 'AMIL',
           no_rekening: '0000000000',
           coa_code: '11010101',
-          saldo: new Prisma.Decimal(0)
+          saldo: new Prisma.Decimal(0),
+          tahun_anggaran: fiscalYear
         }
       });
       bankAccounts = [defaultBank];
     }
 
     const muzakkis = await prisma.muzakki.findMany();
-    const rkats = await prisma.rkatPengumpulan.findMany();
+    const rkats = await prisma.rkatPengumpulan.findMany({
+      where: { tahun_anggaran: fiscalYear }
+    });
     const upzs = await prisma.upz.findMany();
 
     // Cache existing ChartOfAccounts codes to ensure JournalEntry relation never fails
@@ -1544,7 +1563,9 @@ export const migratePenerimaanZis = async (req: Request, res: Response) => {
           kuitansiNo = simbaNo || `PZ-HIST-${Date.now()}-${i + 1}-${Math.floor(Math.random() * 10000)}`;
         }
 
-        const existingKuitansi = await prisma.penerimaanZis.findUnique({ where: { no_kuitansi: kuitansiNo } });
+        const existingKuitansi = await prisma.penerimaanZis.findUnique({
+          where: { no_kuitansi_tahun_anggaran: { no_kuitansi: kuitansiNo, tahun_anggaran: fiscalYear } }
+        });
         if (existingKuitansi) {
           kuitansiNo = `${kuitansiNo}-DUP-${i + 1}-${Math.floor(Math.random() * 1000)}`;
         }
@@ -1604,7 +1625,8 @@ export const migratePenerimaanZis = async (req: Request, res: Response) => {
               nominal: new Prisma.Decimal(nominal),
               metode_pembayaran: determinedMetodePembayaran,
               tanggal_pembayaran: tanggalTrx,
-              keterangan: rowKeterangan || txData.keterangan || 'Migrasi Historis Pengumpulan ZIS'
+              keterangan: rowKeterangan || txData.keterangan || 'Migrasi Historis Pengumpulan ZIS',
+              tahun_anggaran: fiscalYear
             } as any
           });
 
@@ -1618,7 +1640,8 @@ export const migratePenerimaanZis = async (req: Request, res: Response) => {
               data: {
                 rkat_id: rkatId || null,
                 tanggal: tanggalTrx,
-                keterangan: txData.keterangan || 'Penerimaan ZIS'
+                keterangan: txData.keterangan || 'Penerimaan ZIS',
+                tahun_anggaran: fiscalYear
               }
             });
 
@@ -1681,8 +1704,10 @@ export const migratePenerimaanZis = async (req: Request, res: Response) => {
 
 export const getZisSummaryForUpz = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const list = await prisma.penerimaanZis.findMany({
       where: {
+        tahun_anggaran: fiscalYear,
         status_simba: { not: 'FAILED' }
       },
       select: {

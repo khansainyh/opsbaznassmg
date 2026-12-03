@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
+import { useFiscalYear } from '../context/FiscalYearContext';
 import { 
   Plus, 
   Clock, 
@@ -16,6 +17,7 @@ import { motion } from 'motion/react';
 
 export default function PengajuanOperasional() {
   const { user } = useAuth();
+  const { fiscalYear } = useFiscalYear();
   
   // List states
   const [pengajuans, setPengajuans] = useState<any[]>([]);
@@ -277,7 +279,16 @@ export default function PengajuanOperasional() {
                 <tbody className="divide-y divide-slate-100 text-sm font-semibold text-slate-600">
                   {pengajuans.map((p) => (
                     <tr key={p.id} className="hover:bg-slate-50/50 transition-colors">
-                      <td className="py-3 px-3 font-mono text-xs text-slate-800 whitespace-nowrap">{p.no_pengajuan}</td>
+                      <td className="py-3 px-3 font-mono text-xs text-slate-800 whitespace-nowrap">
+                        <div className="flex items-center gap-1.5">
+                          <span>{p.no_pengajuan}</span>
+                          {p.tahun_anggaran && p.tahun_anggaran < fiscalYear && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200 font-sans text-[10px] font-bold">
+                              Bawaan {p.tahun_anggaran}
+                            </span>
+                          )}
+                        </div>
+                      </td>
                       <td className="py-3 px-3 text-xs font-medium text-slate-500 whitespace-nowrap">{new Date(p.tanggal).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })}</td>
                       <td className="py-3 px-3 text-xs font-bold text-slate-900 max-w-[200px]">
                         {p.judul || p.keterangan || '-'}

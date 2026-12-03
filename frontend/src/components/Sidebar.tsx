@@ -12,7 +12,6 @@ import {
   Truck, 
   Target, 
   Settings2, 
-  History,
   ChevronRight,
   Newspaper,
   Banknote,
@@ -143,7 +142,7 @@ const settingsGroup = {
   items: [
     { name: "User Management", icon: Settings2, roles: ["Super_Admin"] },
     { name: "Parameter Sistem", icon: Settings2, roles: ["Super_Admin", "Kabag_Pelaporan", "Staf_Pelaporan"] },
-    { name: "Audit Logs", icon: History, roles: ["Super_Admin"] },
+    // Temporarily hidden: Audit Logs
   ]
 };
 

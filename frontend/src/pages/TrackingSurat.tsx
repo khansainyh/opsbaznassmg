@@ -10,6 +10,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { cn } from '../lib/utils';
 import { Surat } from './InputSurat';
 import { useAuth } from '../context/AuthContext';
+import { useFiscalYear } from '../context/FiscalYearContext';
 
 interface TrackingSuratProps {
   data: Surat[];
@@ -161,12 +162,13 @@ function getWhatsAppLink(phone?: string): string | null {
 
 export default function TrackingSurat({ data, onUpdate }: TrackingSuratProps) {
   const { user } = useAuth();
+  const { fiscalYear } = useFiscalYear();
   const isSuperAdmin = user?.role === 'Super_Admin';
   const canEditSuratKeluar = user?.role === 'Staf_Administrasi' || user?.role === 'Super_Admin';
   const canEditScanSurat = user?.role === 'Staf_Administrasi' || user?.role === 'Super_Admin';
 
   const [searchTerm, setSearchTerm] = useState('');
-  const [selectedYear, setSelectedYear] = useState(new Date().getFullYear().toString());
+  const [selectedYear, setSelectedYear] = useState(String(fiscalYear));
   const [selectedMonth, setSelectedMonth] = useState('Semua');
   const [selectedStatus, setSelectedStatus] = useState('Semua Status');
   const [selectedSurat, setSelectedSurat] = useState<Surat | null>(null);
@@ -355,7 +357,8 @@ export default function TrackingSurat({ data, onUpdate }: TrackingSuratProps) {
     return data
       .filter(item => {
         const date = new Date(item.tanggalMasuk);
-        const yearOk = date.getFullYear().toString() === selectedYear;
+        const isCarryOver = Boolean(item.tahunAnggaran && item.tahunAnggaran < fiscalYear);
+        const yearOk = selectedYear === 'Semua' || date.getFullYear().toString() === selectedYear || (selectedYear === String(fiscalYear) && isCarryOver);
         const monthOk = selectedMonth === 'Semua' || (date.getMonth()+1).toString().padStart(2,'0') === MONTH_MAP[selectedMonth];
         
         let statusOk = true;
@@ -465,7 +468,14 @@ export default function TrackingSurat({ data, onUpdate }: TrackingSuratProps) {
               ) : paginatedItems.map(item => (
                 <tr key={item.id} className="hover:bg-slate-50/50 transition-colors group">
                   <td className="px-5 py-3">
-                    <span className="text-sm font-black text-slate-900 bg-slate-100 px-2 py-1 rounded-md">{item.agendaNo}</span>
+                    <div className="flex flex-col gap-0.5">
+                      <span className="text-sm font-black text-slate-900 bg-slate-100 px-2 py-1 rounded-md w-fit">{item.agendaNo}</span>
+                      {item.tahunAnggaran && item.tahunAnggaran < fiscalYear && (
+                        <span className="text-[9px] font-bold text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded border border-amber-200 w-fit">
+                          Bawaan {item.tahunAnggaran}
+                        </span>
+                      )}
+                    </div>
                   </td>
                   <td className="px-5 py-3">
                     <p className="text-sm font-bold text-slate-900">{item.namaInstansi || 'Perorangan'}</p>

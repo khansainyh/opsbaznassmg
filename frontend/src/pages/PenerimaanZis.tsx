@@ -953,11 +953,11 @@ export default function PenerimaanZis() {
 
   const bankAccountOptions: CustomSelectOption[] = useMemo(() => {
     const opts: CustomSelectOption[] = [];
-    if (!accountsList.some(acc => acc.account_id === 'non_kas')) {
+    if (!accountsList.some(acc => acc.account_id === 'non_kas' || acc.tipe_kas === 'NON_KAS')) {
       opts.push({ value: 'non_kas', label: 'Non Kas' });
     }
     accountsList.forEach(acc => {
-      const isNonKas = acc.account_id === 'non_kas';
+      const isNonKas = acc.account_id === 'non_kas' || acc.tipe_kas === 'NON_KAS';
       opts.push({
         value: acc.account_id,
         label: acc.nama_akun,

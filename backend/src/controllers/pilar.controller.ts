@@ -1,12 +1,48 @@
 import { Request, Response } from 'express';
 import prisma from '../utils/prisma';
+import { DEFAULT_FISCAL_YEAR, getFiscalYear } from '../middlewares/fiscalYear';
 
 export const getPilars = async (req: Request, res: Response) => {
   try {
-    const pilars = await prisma.pilar.findMany({
-      include: { programs: true }
-    });
-    res.status(200).json(pilars);
+    const fiscalYear = getFiscalYear(req);
+    const [pilars, programRkats] = await Promise.all([
+      prisma.pilar.findMany({
+        include: { programs: true }
+      }),
+      prisma.programRkat.findMany({
+        where: { tahun_anggaran: fiscalYear }
+      })
+    ]);
+
+    const rkatMap = new Map(programRkats.map(r => [r.program_code, r]));
+
+    const mapped = pilars.map(pilar => ({
+      ...pilar,
+      programs: pilar.programs
+        .map(prog => {
+          const yr = rkatMap.get(prog.code);
+          if (yr && yr.is_active === false) return null;
+          if (fiscalYear === DEFAULT_FISCAL_YEAR) {
+            return {
+              ...prog,
+              name: yr?.name || prog.name,
+              tipe: yr?.tipe || prog.tipe,
+              budget_rkat: yr ? yr.budget_rkat : (prog.budget_rkat ?? 0),
+              rkat_details: yr ? yr.rkat_details : prog.rkat_details
+            };
+          }
+          return {
+            ...prog,
+            name: yr?.name || prog.name,
+            tipe: yr?.tipe || prog.tipe,
+            budget_rkat: yr ? yr.budget_rkat : 0,
+            rkat_details: yr ? yr.rkat_details : null
+          };
+        })
+        .filter(Boolean)
+    }));
+
+    res.status(200).json(mapped);
   } catch (error) {
     res.status(500).json({ error: String(error) });
   }

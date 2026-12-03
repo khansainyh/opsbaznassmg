@@ -7,6 +7,15 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+model FiscalWorkspace {
+  year       Int      @id
+  label      String   @db.VarChar(100)
+  is_active  Boolean  @default(true)
+  is_locked  Boolean  @default(false)
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+}
+
 model User {
   id            String         @id @default(uuid())
   name          String
@@ -102,18 +111,36 @@ model Pilar {
 }
 
 model Program {
-  code         String     @id
+  code         String        @id
   pilar_code   String
   name         String
-  budget_rkat  Int?       @default(0)
+  budget_rkat  Int?          @default(0)
   rkat_details Json?
-  tipe         String     @default("Konsumtif")
-  pilar        Pilar      @relation(fields: [pilar_code], references: [code])
+  tipe         String        @default("Konsumtif")
+  pilar        Pilar         @relation(fields: [pilar_code], references: [code])
   proposals    Proposal[]
-  created_at   DateTime   @default(now())
-  updated_at   DateTime   @default(now()) @updatedAt
+  programRkats ProgramRkat[]
+  created_at   DateTime      @default(now())
+  updated_at   DateTime      @default(now()) @updatedAt
 
   @@index([pilar_code], map: "Program_pilar_code_fkey")
+}
+
+model ProgramRkat {
+  id             String   @id @default(uuid())
+  program_code   String
+  tahun_anggaran Int      @default(2026)
+  name           String?
+  tipe           String?
+  budget_rkat    Int      @default(0)
+  rkat_details   Json?
+  is_active      Boolean  @default(true)
+  program        Program  @relation(fields: [program_code], references: [code], onDelete: Cascade)
+  created_at     DateTime @default(now())
+  updated_at     DateTime @updatedAt
+
+  @@unique([program_code, tahun_anggaran])
+  @@index([tahun_anggaran])
 }
 
 model Proposal {
@@ -173,10 +200,13 @@ model Proposal {
   penerima_detail          Json?
   volume                   Int?      @default(1)
   rekomendasi_unit_cost    Int?
+  tahun_anggaran           Int       @default(2026)
+  processed_year           Int?
   program                  Program?  @relation(fields: [jenis_permohonan], references: [code])
   mustahik                 Mustahik? @relation(fields: [mustahik_id], references: [id])
 
   @@index([agenda_no])
+  @@index([tahun_anggaran])
   @@index([jenis_permohonan], map: "Proposal_jenis_permohonan_fkey")
   @@index([mustahik_id], map: "Proposal_mustahik_id_fkey")
 }
@@ -207,21 +237,26 @@ model Surat {
   kategori            String?
   tanggal_acara       DateTime?
   assigned_staff      Json?
+  tahun_anggaran      Int       @default(2026)
+  processed_year      Int?
 
   @@index([agenda_no])
+  @@index([tahun_anggaran])
 }
 
 model Notification {
-  id        String   @id @default(uuid())
-  userId    String
-  title     String
-  message   String   @db.Text
-  isRead    Boolean  @default(false)
-  link      String?
-  createdAt DateTime @default(now())
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id             String   @id @default(uuid())
+  userId         String
+  title          String
+  message        String   @db.Text
+  isRead         Boolean  @default(false)
+  link           String?
+  tahun_anggaran Int      @default(2026)
+  createdAt      DateTime @default(now())
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([tahun_anggaran])
 }
 
 model SystemParameter {
@@ -231,16 +266,44 @@ model SystemParameter {
   updatedAt   DateTime @updatedAt
 }
 
+model SystemParameterYear {
+  id             String   @id @default(uuid())
+  key            String
+  tahun_anggaran Int      @default(2026)
+  value          String   @db.Text
+  description    String?  @db.Text
+  updatedAt      DateTime @updatedAt
+
+  @@unique([key, tahun_anggaran])
+  @@index([tahun_anggaran])
+}
+
 model ChartOfAccounts {
-  coa_code       String           @id @db.VarChar(20)
-  nama_akun      String           @db.VarChar(255)
-  klasifikasi    String?          @db.VarChar(50)
-  tipe_dana      String?          @db.VarChar(30)
-  saldo_awal     Decimal          @default(0.00) @db.Decimal(15, 2)
+  coa_code       String                @id @db.VarChar(20)
+  nama_akun      String                @db.VarChar(255)
+  klasifikasi    String?               @db.VarChar(50)
+  tipe_dana      String?               @db.VarChar(30)
+  saldo_awal     Decimal               @default(0.00) @db.Decimal(15, 2)
   bankAccounts   BankAccount[]
-  debitRules     CoaMappingRule[] @relation("DebitCoa")
-  kreditRules    CoaMappingRule[] @relation("KreditCoa")
+  debitRules     CoaMappingRule[]      @relation("DebitCoa")
+  kreditRules    CoaMappingRule[]      @relation("KreditCoa")
   journalEntries JournalEntry[]
+  yearConfigs    ChartOfAccountsYear[]
+}
+
+model ChartOfAccountsYear {
+  id             String          @id @default(uuid())
+  coa_code       String          @db.VarChar(20)
+  tahun_anggaran Int             @default(2026)
+  nama_akun      String          @db.VarChar(255)
+  klasifikasi    String?         @db.VarChar(50)
+  tipe_dana      String?         @db.VarChar(30)
+  saldo_awal     Decimal         @default(0.00) @db.Decimal(15, 2)
+  is_active      Boolean         @default(true)
+  coa            ChartOfAccounts @relation(fields: [coa_code], references: [coa_code], onDelete: Cascade)
+
+  @@unique([coa_code, tahun_anggaran])
+  @@index([tahun_anggaran])
 }
 
 model BankAccount {
@@ -252,6 +315,7 @@ model BankAccount {
   no_rekening           String?              @db.VarChar(50)
   kode_laci             String?              @db.VarChar(1)
   coa_code              String               @db.VarChar(20)
+  tahun_anggaran        Int                  @default(2026)
   coa                   ChartOfAccounts      @relation(fields: [coa_code], references: [coa_code])
   sourceMutations       CashMutation[]
   targetMutationDetails CashMutationDetail[]
@@ -259,6 +323,7 @@ model BankAccount {
   penerimaans           PenerimaanZis[]
 
   @@index([coa_code], map: "BankAccount_coa_code_fkey")
+  @@index([tahun_anggaran])
 }
 
 model CoaMappingRule {
@@ -269,11 +334,13 @@ model CoaMappingRule {
   sumber_dana_tag String          @db.VarChar(20)
   debit_coa_code  String          @db.VarChar(20)
   kredit_coa_code String          @db.VarChar(20)
+  tahun_anggaran  Int             @default(2026)
   debitCoa        ChartOfAccounts @relation("DebitCoa", fields: [debit_coa_code], references: [coa_code])
   kreditCoa       ChartOfAccounts @relation("KreditCoa", fields: [kredit_coa_code], references: [coa_code])
 
   @@index([debit_coa_code], map: "CoaMappingRule_debit_coa_code_fkey")
   @@index([kredit_coa_code], map: "CoaMappingRule_kredit_coa_code_fkey")
+  @@index([tahun_anggaran])
 }
 
 model Realisasi {
@@ -283,11 +350,13 @@ model Realisasi {
   tanggal        DateTime       @default(now())
   keterangan     String?        @db.Text
   nrm            String?        @db.VarChar(100)
+  tahun_anggaran Int            @default(2026)
   createdAt      DateTime       @default(now())
   journalEntries JournalEntry[]
 
   @@index([tanggal])
   @@index([createdAt])
+  @@index([tahun_anggaran])
 }
 
 model JournalEntry {
@@ -312,10 +381,12 @@ model CashMutation {
   nominal_total     Decimal              @db.Decimal(15, 2)
   tanggal           DateTime             @default(now())
   keterangan        String?              @db.Text
+  tahun_anggaran    Int                  @default(2026)
   sourceAccount     BankAccount          @relation(fields: [source_account_id], references: [account_id])
   details           CashMutationDetail[]
 
   @@index([source_account_id], map: "CashMutation_source_account_id_fkey")
+  @@index([tahun_anggaran])
 }
 
 model CashMutationDetail {
@@ -353,12 +424,15 @@ model RkatPengumpulan {
   created_at        DateTime        @default(now())
   updated_at        DateTime        @updatedAt
   coa_codes         String?         @db.Text
+  tahun_anggaran    Int             @default(2026)
   penerimaans       PenerimaanZis[]
+
+  @@index([tahun_anggaran])
 }
 
 model PenerimaanZis {
   id                 String           @id @default(uuid())
-  no_kuitansi        String           @unique
+  no_kuitansi        String
   muzakki_id         String?
   upz_id             String?
   rkat_id            String?
@@ -373,6 +447,7 @@ model PenerimaanZis {
   transaksi_id       String?
   kode_program       String?          @db.VarChar(50)
   jenis_program      String?          @db.VarChar(255)
+  tahun_anggaran     Int              @default(2026)
   created_at         DateTime         @default(now())
   updated_at         DateTime         @updatedAt
   bankAccount        BankAccount      @relation(fields: [bank_account_id], references: [account_id])
@@ -380,11 +455,13 @@ model PenerimaanZis {
   rkat               RkatPengumpulan? @relation(fields: [rkat_id], references: [id])
   upz                Upz?             @relation(fields: [upz_id], references: [id])
 
+  @@unique([no_kuitansi, tahun_anggaran])
   @@index([bank_account_id], map: "PenerimaanZis_bank_account_id_fkey")
   @@index([muzakki_id], map: "PenerimaanZis_muzakki_id_fkey")
   @@index([rkat_id], map: "PenerimaanZis_rkat_id_fkey")
   @@index([upz_id], map: "PenerimaanZis_upz_id_fkey")
   @@index([coa_code], map: "PenerimaanZis_coa_code_idx")
+  @@index([tahun_anggaran])
 }
 
 model RkatOperasional {
@@ -411,12 +488,15 @@ model RkatOperasional {
   target_des     Decimal? @db.Decimal(15, 2)
   created_at     DateTime @default(now())
   updated_at     DateTime @updatedAt
+  tahun_anggaran Int      @default(2026)
   pengajuans     PengajuanPencairan[]
+
+  @@index([tahun_anggaran])
 }
 
 model PenerimaanMapping {
   id                          String  @id @default(uuid())
-  kategori                    String  @unique @db.VarChar(50)
+  kategori                    String  @db.VarChar(50)
   persentase_amil             Decimal @default(12.50) @db.Decimal(5, 2)
   persentase_upz              Decimal @default(5.00) @db.Decimal(5, 2)
   persentase_baznas           Decimal @default(7.50) @db.Decimal(5, 2)
@@ -425,16 +505,24 @@ model PenerimaanMapping {
   coa_kredit_amil             String  @db.VarChar(20)
   coa_kredit_utang            String  @db.VarChar(20)
   coa_codes                   String? @db.Text
+  tahun_anggaran              Int     @default(2026)
+
+  @@unique([kategori, tahun_anggaran])
+  @@index([tahun_anggaran])
 }
 
 model LaporanKinerjaMapping {
-  id         String   @id @default(uuid())
-  tab        String   @db.VarChar(20) // 'pengumpulan' | 'penyaluran'
-  row_key    String   @unique @db.VarChar(50) // e.g. 'muzakki_individu'
-  row_label  String   @db.VarChar(150)
-  coa_codes  String?  @db.Text // Comma-separated COA codes
-  created_at DateTime @default(now())
-  updated_at DateTime @updatedAt
+  id             String   @id @default(uuid())
+  tab            String   @db.VarChar(20) // 'pengumpulan' | 'penyaluran'
+  row_key        String   @db.VarChar(50) // e.g. 'muzakki_individu'
+  row_label      String   @db.VarChar(150)
+  coa_codes      String?  @db.Text // Comma-separated COA codes
+  tahun_anggaran Int      @default(2026)
+  created_at     DateTime @default(now())
+  updated_at     DateTime @updatedAt
+
+  @@unique([row_key, tahun_anggaran])
+  @@index([tahun_anggaran])
 }
 
 enum Role {
@@ -472,7 +560,7 @@ enum KategoriUPZ {
 
 model PengajuanPencairan {
   id               String          @id @default(uuid())
-  no_pengajuan     String          @unique // Format: PP/BLN/THN/XXXX
+  no_pengajuan     String          // Format: PP/BLN/THN/XXXX
   tanggal          DateTime        @default(now())
   pengaju_id       String
   pengaju          User            @relation("PengajuUser", fields: [pengaju_id], references: [id])
@@ -488,12 +576,16 @@ model PengajuanPencairan {
   sumber_dana      String?         
   bank_account_id  String?         
   alasan_penolakan String?         @db.Text
+  tahun_anggaran   Int             @default(2026)
+  processed_year   Int?
   created_at       DateTime        @default(now())
   updated_at       DateTime        @updatedAt
   logs             PengajuanLog[]
 
+  @@unique([no_pengajuan, tahun_anggaran])
   @@index([pengaju_id])
   @@index([rkat_id])
+  @@index([tahun_anggaran])
 }
 
 model PengajuanLog {
@@ -525,8 +617,12 @@ enum StatusPengajuan {
 }
 
 model KategoriBiaya {
-  id         String   @id @default(uuid())
-  nama       String   @unique
-  created_at DateTime @default(now())
-  updated_at DateTime @updatedAt
+  id             String   @id @default(uuid())
+  nama           String
+  tahun_anggaran Int      @default(2026)
+  created_at     DateTime @default(now())
+  updated_at     DateTime @updatedAt
+
+  @@unique([nama, tahun_anggaran])
+  @@index([tahun_anggaran])
 }

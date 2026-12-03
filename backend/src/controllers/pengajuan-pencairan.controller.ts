@@ -3,17 +3,19 @@ import fs from 'fs';
 import path from 'path';
 import prisma from '../utils/prisma';
 import { Prisma, StatusPengajuan } from '@prisma/client';
+import { getFiscalYear } from '../middlewares/fiscalYear';
 
-// Generate no_pengajuan: PP/MM/YYYY/XXXX
-async function generateNoPengajuan(): Promise<string> {
+// Generate no_pengajuan: PP/MM/YYYY/XXXX (per fiscalYear, resets to 0001 each year)
+async function generateNoPengajuan(fiscalYear: number): Promise<string> {
   const now = new Date();
   const month = String(now.getMonth() + 1).padStart(2, '0');
-  const year = now.getFullYear();
+  const year = fiscalYear || now.getFullYear();
   const prefix = `PP/${month}/${year}/`;
 
-  // Find the count of pengajuans in this month & year
+  // Find the count of pengajuans in this month & fiscalYear
   const count = await prisma.pengajuanPencairan.count({
     where: {
+      tahun_anggaran: fiscalYear,
       no_pengajuan: {
         startsWith: prefix,
       },
@@ -56,6 +58,7 @@ export const KABAG_TO_STAFF_MAP: Record<string, string[]> = {
 
 export const createPengajuan = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const { pengaju_id, kategori_biaya, judul, keterangan, nominal, rkat_id } = req.body;
 
     if (!pengaju_id || !kategori_biaya || (!judul && !keterangan) || !nominal || Number(nominal) <= 0) {
@@ -73,7 +76,7 @@ export const createPengajuan = async (req: Request, res: Response) => {
       return;
     }
 
-    const no_pengajuan = await generateNoPengajuan();
+    const no_pengajuan = await generateNoPengajuan(fiscalYear);
     const parsedNominal = new Prisma.Decimal(nominal);
 
     // Initial status determined by user role:
@@ -130,6 +133,7 @@ export const createPengajuan = async (req: Request, res: Response) => {
           nominal: parsedNominal,
           rkat_id: rkat_id || null,
           status: initialStatus,
+          tahun_anggaran: fiscalYear,
         },
       });
 
@@ -154,11 +158,27 @@ export const createPengajuan = async (req: Request, res: Response) => {
 
 export const getPengajuans = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const { userId, role, tab } = req.query;
+
+    const yearFilter: any =
+      fiscalYear <= 2026
+        ? { tahun_anggaran: fiscalYear }
+        : {
+          OR: [
+            { tahun_anggaran: fiscalYear },
+            { processed_year: fiscalYear },
+            {
+              tahun_anggaran: { lt: fiscalYear },
+              status: { notIn: [StatusPengajuan.CAIR, StatusPengajuan.DITOLAK] },
+            },
+          ],
+        };
 
     const whereClause: any = {
       no_pengajuan: { startsWith: 'PP/' },
       kategori_biaya: { not: 'Penyaluran ZIS' },
+      AND: [yearFilter],
     };
 
     if (tab === 'my-requests' && userId) {
@@ -242,6 +262,7 @@ export const getPengajuans = async (req: Request, res: Response) => {
 
 export const approvePengajuan = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const id = req.params.id as string;
     const { actorId, catatan } = req.body;
 
@@ -325,7 +346,12 @@ export const approvePengajuan = async (req: Request, res: Response) => {
     const updated = await prisma.$transaction(async (tx) => {
       const p = await tx.pengajuanPencairan.update({
         where: { id },
-        data: { status: nextStatus },
+        data: {
+          status: nextStatus,
+          ...(pengajuan.tahun_anggaran < fiscalYear && !pengajuan.processed_year
+            ? { processed_year: fiscalYear }
+            : {}),
+        },
       });
 
       await tx.pengajuanLog.create({
@@ -349,6 +375,7 @@ export const approvePengajuan = async (req: Request, res: Response) => {
 
 export const rejectPengajuan = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const id = req.params.id as string;
     const { actorId, alasan_penolakan } = req.body;
 
@@ -393,6 +420,9 @@ export const rejectPengajuan = async (req: Request, res: Response) => {
         data: {
           status: STATUS_PENGAJUAN.DITOLAK,
           alasan_penolakan,
+          ...(pengajuan.tahun_anggaran < fiscalYear && !pengajuan.processed_year
+            ? { processed_year: fiscalYear }
+            : {}),
         },
       });
 
@@ -417,6 +447,7 @@ export const rejectPengajuan = async (req: Request, res: Response) => {
 
 export const disbursePengajuan = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const id = req.params.id as string;
     const { actorId, bankAccountId, sumberDana, catatan, nominalRealisasi, linkNota, breakdownItems } = req.body;
 
@@ -442,7 +473,7 @@ export const disbursePengajuan = async (req: Request, res: Response) => {
 
     const nominalAwal = Number(pengajuan.nominal);
     const hasBreakdown = Array.isArray(breakdownItems) && breakdownItems.length > 0;
-    
+
     let nominalRiil = nominalAwal;
     if (hasBreakdown) {
       nominalRiil = breakdownItems.reduce((acc: number, it: any) => acc + (Number(it.nominal) || 0), 0);
@@ -452,8 +483,8 @@ export const disbursePengajuan = async (req: Request, res: Response) => {
     }
 
     if (nominalRiil > nominalAwal) {
-      res.status(400).json({ 
-        error: `Nominal pencairan riil (Rp ${nominalRiil.toLocaleString('id-ID')}) tidak boleh melebihi plafon pengajuan awal yang telah disetujui (Rp ${nominalAwal.toLocaleString('id-ID')}).` 
+      res.status(400).json({
+        error: `Nominal pencairan riil (Rp ${nominalRiil.toLocaleString('id-ID')}) tidak boleh melebihi plafon pengajuan awal yang telah disetujui (Rp ${nominalAwal.toLocaleString('id-ID')}).`
       });
       return;
     }
@@ -483,6 +514,9 @@ export const disbursePengajuan = async (req: Request, res: Response) => {
           sumber_dana: finalSumberDana,
           nominal_realisasi: new Prisma.Decimal(nominalRiil),
           link_nota: linkNota ? String(linkNota).trim() : null,
+          ...(pengajuan.tahun_anggaran < fiscalYear && !pengajuan.processed_year
+            ? { processed_year: fiscalYear }
+            : {}),
         },
       });
 
@@ -527,8 +561,8 @@ export const disbursePengajuan = async (req: Request, res: Response) => {
         console.error('Error reading mutations file in disbursePengajuan:', readErr);
       }
 
-      const ringkasanJurnal = (pengajuan.judul && pengajuan.judul.trim()) 
-        ? pengajuan.judul.trim() 
+      const ringkasanJurnal = (pengajuan.judul && pengajuan.judul.trim())
+        ? pengajuan.judul.trim()
         : (pengajuan.keterangan || 'Pengajuan Operasional');
 
       if (hasBreakdown) {
@@ -537,9 +571,9 @@ export const disbursePengajuan = async (req: Request, res: Response) => {
           if (itemNominal <= 0) return;
           const itemNama = (item.nama_penerima || '').trim();
           const itemKet = (item.keterangan || '').trim();
-          
+
           // Pure By-Name text (without global title)
-          const itemBankDesc = itemNama 
+          const itemBankDesc = itemNama
             ? `${itemNama}${itemKet ? ` - ${itemKet}` : ''}`
             : (itemKet || ringkasanJurnal);
 
@@ -562,7 +596,8 @@ export const disbursePengajuan = async (req: Request, res: Response) => {
             rkatId: item.rkat_id || pengajuan.rkat_id || null,
             coa_code: item.coa_code || null,
             coaCode: item.coa_code || null,
-            nama_penerima: itemNama || null
+            nama_penerima: itemNama || null,
+            tahun_anggaran: fiscalYear
           };
           mutations.push(newDraft);
         });
@@ -586,7 +621,8 @@ export const disbursePengajuan = async (req: Request, res: Response) => {
           rkat_id: pengajuan.rkat_id || null,
           rkatId: pengajuan.rkat_id || null,
           coa_code: pengajuan.coa_code || null,
-          coaCode: pengajuan.coa_code || null
+          coaCode: pengajuan.coa_code || null,
+          tahun_anggaran: fiscalYear
         };
         mutations.push(newDraft);
       }

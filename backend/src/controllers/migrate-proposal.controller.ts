@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import * as XLSX from 'xlsx';
 import prisma from '../utils/prisma';
 import { Prisma, StatusPengajuan } from '@prisma/client';
+import { getFiscalYear } from '../middlewares/fiscalYear';
 
 function parseExcelDate(val: any): Date {
   if (!val) return new Date();
@@ -19,6 +20,7 @@ function parseExcelDate(val: any): Date {
 
 export const migrateProposalExcel = async (req: Request, res: Response): Promise<void> => {
   try {
+    const fiscalYear = getFiscalYear(req);
     if (!req.file) {
       res.status(400).json({ error: 'File Excel wajib diunggah.' });
       return;
@@ -308,9 +310,9 @@ export const migrateProposalExcel = async (req: Request, res: Response): Promise
         await prisma.$transaction(async (tx) => {
           const noPengajuan = idProposal;
 
-          // Cek apakah no_pengajuan sudah ada — kalau sudah, migrasi GAGAL (tidak auto-replace)
-          const existingPengajuan = await tx.pengajuanPencairan.findUnique({
-            where: { no_pengajuan: noPengajuan }
+          // Cek apakah no_pengajuan sudah ada di tahun anggaran aktif
+          const existingPengajuan = await tx.pengajuanPencairan.findFirst({
+            where: { no_pengajuan: noPengajuan, tahun_anggaran: fiscalYear }
           });
           if (existingPengajuan) {
             throw new Error(`No pengajuan "${noPengajuan}" sudah ada di database. Migrasi dibatalkan untuk baris ini.`);
@@ -326,7 +328,8 @@ export const migrateProposalExcel = async (req: Request, res: Response): Promise
               nominal: new Prisma.Decimal(nominalVal),
               rkat_id: validRkatOperasionalId,
               status: StatusPengajuan.CAIR,
-              sumber_dana: sumberDana
+              sumber_dana: sumberDana,
+              tahun_anggaran: fiscalYear
             }
           });
 
@@ -350,7 +353,8 @@ export const migrateProposalExcel = async (req: Request, res: Response): Promise
             data: {
               rkat_id: displayRkatActivityId,
               tanggal: validTglCair,
-              keterangan: `[MIGRASI PROPOSAL] ${namaLembaga} - ${keterangan}`
+              keterangan: `[MIGRASI PROPOSAL] ${namaLembaga} - ${keterangan}`,
+              tahun_anggaran: fiscalYear
             }
           });
 
@@ -377,6 +381,7 @@ export const migrateProposalExcel = async (req: Request, res: Response): Promise
 
           const existingProposal = await tx.proposal.findFirst({
             where: {
+              tahun_anggaran: fiscalYear,
               OR: searchConditions
             }
           });
@@ -407,7 +412,8 @@ export const migrateProposalExcel = async (req: Request, res: Response): Promise
               asnaf: asnafVal,
               keterangan: `${idProposal}: ${keterangan}`,
               jenis_pengajuan: finalJenisPengajuan,
-              status: statusVal
+              status: statusVal,
+              tahun_anggaran: fiscalYear
             }
           });
         });

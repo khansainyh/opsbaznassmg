@@ -4,6 +4,15 @@ import { Prisma } from '@prisma/client';
 import fs from 'fs';
 import path from 'path';
 import { formatDisbursementKeterangan, resolveDisbursementCoa } from '../utils/formatDisbursement';
+import { DEFAULT_FISCAL_YEAR, getFiscalYear } from '../middlewares/fiscalYear';
+
+async function getYearSaldoAwalMap(fiscalYear: number): Promise<Map<string, number>> {
+  const yearRows = await prisma.chartOfAccountsYear.findMany({
+    where: { tahun_anggaran: fiscalYear },
+    select: { coa_code: true, saldo_awal: true }
+  });
+  return new Map(yearRows.map(r => [r.coa_code, Number(r.saldo_awal || 0)]));
+}
 
 // ==========================================
 // 1. Chart of Accounts (COA) Controllers
@@ -11,6 +20,7 @@ import { formatDisbursementKeterangan, resolveDisbursementCoa } from '../utils/f
 
 export const getCOAs = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const transitCoa = await prisma.chartOfAccounts.findUnique({ where: { coa_code: '49000001' } });
     if (!transitCoa) {
       await prisma.chartOfAccounts.create({
@@ -23,10 +33,59 @@ export const getCOAs = async (req: Request, res: Response) => {
       });
     }
 
-    const coas = await prisma.chartOfAccounts.findMany({
+    const baseCoas = await prisma.chartOfAccounts.findMany({
       orderBy: { coa_code: 'asc' }
     });
-    res.status(200).json(coas);
+    let yearCoas = await prisma.chartOfAccountsYear.findMany({
+      where: { tahun_anggaran: fiscalYear },
+      orderBy: { coa_code: 'asc' }
+    });
+
+    if (fiscalYear !== DEFAULT_FISCAL_YEAR && yearCoas.length === 0 && baseCoas.length > 0) {
+      await prisma.chartOfAccountsYear.createMany({
+        data: baseCoas.map(c => ({
+          coa_code: c.coa_code,
+          tahun_anggaran: fiscalYear,
+          nama_akun: c.nama_akun,
+          klasifikasi: c.klasifikasi,
+          tipe_dana: c.tipe_dana,
+          saldo_awal: new Prisma.Decimal(0),
+          is_active: true
+        })),
+        skipDuplicates: true
+      });
+      yearCoas = await prisma.chartOfAccountsYear.findMany({
+        where: { tahun_anggaran: fiscalYear },
+        orderBy: { coa_code: 'asc' }
+      });
+    }
+
+    const yearMap = new Map(yearCoas.map(y => [y.coa_code, y]));
+    const result = baseCoas
+      .map(c => {
+        const yr = yearMap.get(c.coa_code);
+        if (yr && yr.is_active === false) return null;
+        if (fiscalYear === DEFAULT_FISCAL_YEAR) {
+          return {
+            ...c,
+            nama_akun: yr?.nama_akun || c.nama_akun,
+            klasifikasi: yr?.klasifikasi ?? c.klasifikasi,
+            tipe_dana: yr?.tipe_dana ?? c.tipe_dana,
+            saldo_awal: yr ? yr.saldo_awal : c.saldo_awal
+          };
+        }
+        if (!yr) return null;
+        return {
+          coa_code: c.coa_code,
+          nama_akun: yr.nama_akun,
+          klasifikasi: yr.klasifikasi,
+          tipe_dana: yr.tipe_dana,
+          saldo_awal: yr.saldo_awal
+        };
+      })
+      .filter(Boolean);
+
+    res.status(200).json(result);
   } catch (error) {
     res.status(500).json({ error: String(error) });
   }
@@ -34,6 +93,7 @@ export const getCOAs = async (req: Request, res: Response) => {
 
 export const createCOA = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const { coa_code, nama_akun, klasifikasi, tipe_dana, saldo_awal } = req.body;
     if (!coa_code || !nama_akun) {
       res.status(400).json({ error: 'Kode COA dan Nama Akun wajib diisi' });
@@ -43,18 +103,52 @@ export const createCOA = async (req: Request, res: Response) => {
     const oldCoa = await prisma.chartOfAccounts.findUnique({
       where: { coa_code }
     });
+    const oldYearCoa = await prisma.chartOfAccountsYear.findUnique({
+      where: { coa_code_tahun_anggaran: { coa_code, tahun_anggaran: fiscalYear } }
+    });
+    const oldSaldoAwal = oldYearCoa
+      ? Number(oldYearCoa.saldo_awal || 0)
+      : (fiscalYear === DEFAULT_FISCAL_YEAR ? Number(oldCoa?.saldo_awal || 0) : 0);
 
     const coa = await prisma.chartOfAccounts.upsert({
       where: { coa_code },
-      update: { nama_akun, klasifikasi, tipe_dana, saldo_awal: saldo_awal !== undefined ? Number(saldo_awal) : undefined },
-      create: { coa_code, nama_akun, klasifikasi, tipe_dana, saldo_awal: saldo_awal !== undefined ? Number(saldo_awal) : 0 }
+      update: fiscalYear === DEFAULT_FISCAL_YEAR
+        ? { nama_akun, klasifikasi, tipe_dana, saldo_awal: saldo_awal !== undefined ? Number(saldo_awal) : undefined }
+        : {},
+      create: {
+        coa_code,
+        nama_akun,
+        klasifikasi,
+        tipe_dana,
+        saldo_awal: fiscalYear === DEFAULT_FISCAL_YEAR && saldo_awal !== undefined ? Number(saldo_awal) : 0
+      }
     });
 
-    if (saldo_awal !== undefined && oldCoa) {
-      const diff = Number(saldo_awal) - Number(oldCoa.saldo_awal || 0);
+    const yearCoa = await prisma.chartOfAccountsYear.upsert({
+      where: { coa_code_tahun_anggaran: { coa_code, tahun_anggaran: fiscalYear } },
+      update: {
+        nama_akun,
+        klasifikasi,
+        tipe_dana,
+        ...(saldo_awal !== undefined && { saldo_awal: Number(saldo_awal) }),
+        is_active: true
+      },
+      create: {
+        coa_code,
+        tahun_anggaran: fiscalYear,
+        nama_akun,
+        klasifikasi,
+        tipe_dana,
+        saldo_awal: saldo_awal !== undefined ? Number(saldo_awal) : 0,
+        is_active: true
+      }
+    });
+
+    if (saldo_awal !== undefined && (oldYearCoa || (fiscalYear === DEFAULT_FISCAL_YEAR && oldCoa))) {
+      const diff = Number(saldo_awal) - oldSaldoAwal;
       if (diff !== 0) {
         await prisma.bankAccount.updateMany({
-          where: { coa_code },
+          where: { coa_code, tahun_anggaran: fiscalYear },
           data: {
             saldo: {
               increment: new Prisma.Decimal(diff)
@@ -64,7 +158,13 @@ export const createCOA = async (req: Request, res: Response) => {
       }
     }
 
-    res.status(201).json(coa);
+    res.status(201).json({
+      ...coa,
+      nama_akun: yearCoa.nama_akun,
+      klasifikasi: yearCoa.klasifikasi,
+      tipe_dana: yearCoa.tipe_dana,
+      saldo_awal: yearCoa.saldo_awal
+    });
   } catch (error) {
     res.status(500).json({ error: String(error) });
   }
@@ -72,28 +172,58 @@ export const createCOA = async (req: Request, res: Response) => {
 
 export const updateCOA = async (req: Request, res: Response) => {
   try {
-    const { coa_code } = req.params;
+    const fiscalYear = getFiscalYear(req);
+    const coa_code = String(req.params.coa_code);
     const { nama_akun, klasifikasi, tipe_dana, saldo_awal } = req.body;
 
     const oldCoa = await prisma.chartOfAccounts.findUnique({
       where: { coa_code } as any
     });
+    const oldYearCoa = await prisma.chartOfAccountsYear.findUnique({
+      where: { coa_code_tahun_anggaran: { coa_code, tahun_anggaran: fiscalYear } }
+    });
+    const oldSaldoAwal = oldYearCoa
+      ? Number(oldYearCoa.saldo_awal || 0)
+      : (fiscalYear === DEFAULT_FISCAL_YEAR ? Number(oldCoa?.saldo_awal || 0) : 0);
 
-    const coa = await prisma.chartOfAccounts.update({
-      where: { coa_code } as any,
-      data: {
-        nama_akun,
-        klasifikasi,
-        tipe_dana,
-        saldo_awal: saldo_awal !== undefined ? Number(saldo_awal) : undefined
+    let coa = oldCoa;
+    if (fiscalYear === DEFAULT_FISCAL_YEAR) {
+      coa = await prisma.chartOfAccounts.update({
+        where: { coa_code } as any,
+        data: {
+          nama_akun,
+          klasifikasi,
+          tipe_dana,
+          saldo_awal: saldo_awal !== undefined ? Number(saldo_awal) : undefined
+        }
+      });
+    }
+
+    const yearCoa = await prisma.chartOfAccountsYear.upsert({
+      where: { coa_code_tahun_anggaran: { coa_code, tahun_anggaran: fiscalYear } },
+      update: {
+        ...(nama_akun !== undefined && { nama_akun }),
+        ...(klasifikasi !== undefined && { klasifikasi }),
+        ...(tipe_dana !== undefined && { tipe_dana }),
+        ...(saldo_awal !== undefined && { saldo_awal: Number(saldo_awal) }),
+        is_active: true
+      },
+      create: {
+        coa_code,
+        tahun_anggaran: fiscalYear,
+        nama_akun: nama_akun ?? oldCoa?.nama_akun ?? coa_code,
+        klasifikasi: klasifikasi ?? oldCoa?.klasifikasi ?? null,
+        tipe_dana: tipe_dana ?? oldCoa?.tipe_dana ?? null,
+        saldo_awal: saldo_awal !== undefined ? Number(saldo_awal) : oldSaldoAwal,
+        is_active: true
       }
     });
 
-    if (saldo_awal !== undefined && oldCoa) {
-      const diff = Number(saldo_awal) - Number(oldCoa.saldo_awal || 0);
+    if (saldo_awal !== undefined && (oldYearCoa || oldCoa)) {
+      const diff = Number(saldo_awal) - oldSaldoAwal;
       if (diff !== 0) {
         await prisma.bankAccount.updateMany({
-          where: { coa_code } as any,
+          where: { coa_code, tahun_anggaran: fiscalYear } as any,
           data: {
             saldo: {
               increment: new Prisma.Decimal(diff)
@@ -103,7 +233,14 @@ export const updateCOA = async (req: Request, res: Response) => {
       }
     }
 
-    res.status(200).json(coa);
+    res.status(200).json({
+      ...(coa || {}),
+      coa_code,
+      nama_akun: yearCoa.nama_akun,
+      klasifikasi: yearCoa.klasifikasi,
+      tipe_dana: yearCoa.tipe_dana,
+      saldo_awal: yearCoa.saldo_awal
+    });
   } catch (error) {
     res.status(500).json({ error: String(error) });
   }
@@ -111,8 +248,23 @@ export const updateCOA = async (req: Request, res: Response) => {
 
 export const deleteCOA = async (req: Request, res: Response) => {
   try {
-    const { coa_code } = req.params;
-    await prisma.chartOfAccounts.delete({ where: { coa_code } as any });
+    const fiscalYear = getFiscalYear(req);
+    const coa_code = String(req.params.coa_code);
+    if (fiscalYear === DEFAULT_FISCAL_YEAR) {
+      await prisma.chartOfAccounts.delete({ where: { coa_code } as any });
+    } else {
+      await prisma.chartOfAccountsYear.upsert({
+        where: { coa_code_tahun_anggaran: { coa_code, tahun_anggaran: fiscalYear } },
+        update: { is_active: false },
+        create: {
+          coa_code,
+          tahun_anggaran: fiscalYear,
+          nama_akun: coa_code,
+          saldo_awal: new Prisma.Decimal(0),
+          is_active: false
+        }
+      });
+    }
     res.status(204).send();
   } catch (error) {
     res.status(500).json({ error: String(error) });
@@ -125,8 +277,15 @@ export const deleteCOA = async (req: Request, res: Response) => {
 
 export const getAccounts = async (req: Request, res: Response) => {
   try {
-    // Ensure "Non Kas" virtual account exists in the database
-    const nonKasAccount = await prisma.bankAccount.findUnique({ where: { account_id: 'non_kas' } });
+    const fiscalYear = getFiscalYear(req);
+    const nonKasId = fiscalYear === DEFAULT_FISCAL_YEAR ? 'non_kas' : `non_kas_${fiscalYear}`;
+    // Ensure "Non Kas" virtual account exists for active fiscalYear
+    const nonKasAccount = await prisma.bankAccount.findFirst({
+      where: {
+        tahun_anggaran: fiscalYear,
+        OR: [{ account_id: nonKasId }, { tipe_kas: 'NON_KAS' }]
+      }
+    });
     if (!nonKasAccount) {
       const nonKasCoaCode = '11010199';
       await prisma.chartOfAccounts.upsert({
@@ -141,21 +300,49 @@ export const getAccounts = async (req: Request, res: Response) => {
       });
       await prisma.bankAccount.create({
         data: {
-          account_id: 'non_kas',
+          account_id: nonKasId,
           nama_akun: 'Non Kas',
           tipe_kas: 'NON_KAS',
           kelompok_dana: 'ZAKAT',
           saldo: new Prisma.Decimal(0.00),
-          coa_code: nonKasCoaCode
+          coa_code: nonKasCoaCode,
+          tahun_anggaran: fiscalYear
         }
       });
     }
 
-    const accounts = await prisma.bankAccount.findMany({
-      include: { coa: true },
-      orderBy: { tipe_kas: 'asc' }
+    const [accounts, yearSaldoMap] = await Promise.all([
+      prisma.bankAccount.findMany({
+        where: { tahun_anggaran: fiscalYear },
+        include: { coa: true },
+        orderBy: { tipe_kas: 'asc' }
+      }),
+      getYearSaldoAwalMap(fiscalYear)
+    ]);
+
+    const mapped = accounts.map(acc => {
+      if (acc.coa && yearSaldoMap.has(acc.coa_code)) {
+        return {
+          ...acc,
+          coa: {
+            ...acc.coa,
+            saldo_awal: yearSaldoMap.get(acc.coa_code)
+          }
+        };
+      }
+      if (acc.coa && fiscalYear !== DEFAULT_FISCAL_YEAR) {
+        return {
+          ...acc,
+          coa: {
+            ...acc.coa,
+            saldo_awal: 0
+          }
+        };
+      }
+      return acc;
     });
-    res.status(200).json(accounts);
+
+    res.status(200).json(mapped);
   } catch (error) {
     res.status(500).json({ error: String(error) });
   }
@@ -163,17 +350,23 @@ export const getAccounts = async (req: Request, res: Response) => {
 
 export const createAccount = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const { nama_akun, tipe_kas, kelompok_dana, no_rekening, kode_laci, coa_code } = req.body;
     if (!nama_akun || !tipe_kas || !kelompok_dana || !coa_code) {
       res.status(400).json({ error: 'Nama, tipe kas, kelompok dana, dan COA wajib diisi' });
       return;
     }
 
-    // Ambil saldo awal dari master COA
+    // Ambil saldo awal dari COA tahun anggaran aktif
+    const yearCoa = await prisma.chartOfAccountsYear.findUnique({
+      where: { coa_code_tahun_anggaran: { coa_code, tahun_anggaran: fiscalYear } }
+    });
     const coa = await prisma.chartOfAccounts.findUnique({
       where: { coa_code }
     });
-    const initialSaldo = coa ? Number(coa.saldo_awal || 0) : 0;
+    const initialSaldo = yearCoa
+      ? Number(yearCoa.saldo_awal || 0)
+      : (fiscalYear === DEFAULT_FISCAL_YEAR && coa ? Number(coa.saldo_awal || 0) : 0);
 
     const account = await prisma.bankAccount.create({
       data: {
@@ -183,7 +376,8 @@ export const createAccount = async (req: Request, res: Response) => {
         saldo: new Prisma.Decimal(initialSaldo),
         no_rekening,
         kode_laci,
-        coa_code
+        coa_code,
+        tahun_anggaran: fiscalYear
       },
       include: { coa: true }
     });
@@ -195,20 +389,26 @@ export const createAccount = async (req: Request, res: Response) => {
 
 export const updateAccount = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const { id } = req.params;
     const { nama_akun, tipe_kas, kelompok_dana, no_rekening, kode_laci, coa_code } = req.body;
 
     const oldAccount = await prisma.bankAccount.findUnique({
       where: { account_id: id } as any
     });
+    const targetYear = oldAccount?.tahun_anggaran ?? fiscalYear;
 
     let updatedSaldo = undefined;
     if (coa_code && coa_code !== oldAccount?.coa_code) {
-      // Jika COA berubah, update saldo kas sesuai saldo awal COA baru
+      const yearCoa = await prisma.chartOfAccountsYear.findUnique({
+        where: { coa_code_tahun_anggaran: { coa_code, tahun_anggaran: targetYear } }
+      });
       const coa = await prisma.chartOfAccounts.findUnique({
         where: { coa_code }
       });
-      updatedSaldo = coa ? new Prisma.Decimal(coa.saldo_awal || 0) : undefined;
+      updatedSaldo = yearCoa
+        ? new Prisma.Decimal(yearCoa.saldo_awal || 0)
+        : (targetYear === DEFAULT_FISCAL_YEAR && coa ? new Prisma.Decimal(coa.saldo_awal || 0) : new Prisma.Decimal(0));
     }
 
     const account = await prisma.bankAccount.update({
@@ -246,7 +446,9 @@ export const deleteAccount = async (req: Request, res: Response) => {
 
 export const getMappingRules = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const rules = await prisma.coaMappingRule.findMany({
+      where: { tahun_anggaran: fiscalYear },
       include: {
         debitCoa: true,
         kreditCoa: true
@@ -260,18 +462,20 @@ export const getMappingRules = async (req: Request, res: Response) => {
 
 export const createMappingRule = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const { program_code, asnaf_id, tipe_kas, sumber_dana_tag, debit_coa_code, kredit_coa_code } = req.body;
     if (!program_code || !tipe_kas || !sumber_dana_tag || !debit_coa_code || !kredit_coa_code) {
       res.status(400).json({ error: 'Data program, tipe kas, sumber dana, debit COA, dan kredit COA wajib diisi' });
       return;
     }
-    // Check if a rule with this combination already exists
+    // Check if a rule with this combination already exists in active fiscalYear
     const existingRule = await prisma.coaMappingRule.findFirst({
       where: {
         program_code,
         asnaf_id: asnaf_id || null,
         tipe_kas,
-        sumber_dana_tag
+        sumber_dana_tag,
+        tahun_anggaran: fiscalYear
       }
     });
 
@@ -297,7 +501,8 @@ export const createMappingRule = async (req: Request, res: Response) => {
           tipe_kas,
           sumber_dana_tag,
           debit_coa_code,
-          kredit_coa_code
+          kredit_coa_code,
+          tahun_anggaran: fiscalYear
         },
         include: {
           debitCoa: true,
@@ -357,6 +562,7 @@ export const deleteMappingRule = async (req: Request, res: Response) => {
 
 export const checkAvailability = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const { proposalId } = req.params;
     const proposal = await prisma.proposal.findUnique({
       where: { id: proposalId } as any,
@@ -388,10 +594,25 @@ export const checkAvailability = async (req: Request, res: Response) => {
       tag = 'ZAKAT';
     }
 
-    // 1. Fetch all programs with pilars to support multi-activity RKAT structures
-    const allPrograms = await prisma.program.findMany({
-      include: { pilar: true },
-      orderBy: { code: 'asc' }
+    // 1. Fetch all programs with pilars and per-year RKAT settings
+    const [allProgramsBase, programRkats] = await Promise.all([
+      prisma.program.findMany({
+        include: { pilar: true },
+        orderBy: { code: 'asc' }
+      }),
+      prisma.programRkat.findMany({
+        where: { tahun_anggaran: fiscalYear }
+      })
+    ]);
+    const rkatMap = new Map(programRkats.map(r => [r.program_code, r]));
+    const allPrograms = allProgramsBase.map(prog => {
+      const yr = rkatMap.get(prog.code);
+      return {
+        ...prog,
+        name: yr?.name || prog.name,
+        budget_rkat: yr ? yr.budget_rkat : (fiscalYear === DEFAULT_FISCAL_YEAR ? (prog.budget_rkat ?? 0) : 0),
+        rkat_details: yr ? yr.rkat_details : (fiscalYear === DEFAULT_FISCAL_YEAR ? prog.rkat_details : null)
+      };
     });
 
     const allActivities: any[] = [];
@@ -420,6 +641,7 @@ export const checkAvailability = async (req: Request, res: Response) => {
             where: {
               coa_code: { startsWith: '5' },
               realisasi: {
+                tahun_anggaran: fiscalYear,
                 rkat_id: { in: matchRkatIds }
               }
             }
@@ -453,7 +675,7 @@ export const checkAvailability = async (req: Request, res: Response) => {
           _sum: { debit: true },
           where: {
             coa_code: { startsWith: '5' },
-            realisasi: { rkat_id: prog.code }
+            realisasi: { tahun_anggaran: fiscalYear, rkat_id: prog.code }
           }
         });
         const terpakai = Number(journalSum._sum.debit || 0);
@@ -586,24 +808,24 @@ export const checkAvailability = async (req: Request, res: Response) => {
       status: (altAct ? altAct.sisa_pagu : 0) >= amount ? 'CUKUP' : 'OVER_BUDGET'
     };
 
-    // 5. Sum physical bank/cash accounts matching the tag
+    // 5. Sum physical bank/cash accounts matching the tag for active fiscalYear
     const accountsSum = await prisma.bankAccount.aggregate({
       _sum: { saldo: true },
-      where: { kelompok_dana: tag }
+      where: { kelompok_dana: tag, tahun_anggaran: fiscalYear }
     });
     const totalSaldoKasRiil = Number(accountsSum._sum.saldo || 0);
 
     const zakatSum = await prisma.bankAccount.aggregate({
       _sum: { saldo: true },
-      where: { kelompok_dana: 'ZAKAT' }
+      where: { kelompok_dana: 'ZAKAT', tahun_anggaran: fiscalYear }
     });
     const isttSum = await prisma.bankAccount.aggregate({
       _sum: { saldo: true },
-      where: { kelompok_dana: 'INFAK_TIDAK_TERIKAT' }
+      where: { kelompok_dana: 'INFAK_TIDAK_TERIKAT', tahun_anggaran: fiscalYear }
     });
     const istSum = await prisma.bankAccount.aggregate({
       _sum: { saldo: true },
-      where: { kelompok_dana: 'INFAK_TERIKAT' }
+      where: { kelompok_dana: 'INFAK_TERIKAT', tahun_anggaran: fiscalYear }
     });
 
     const saldoZakat = Number(zakatSum._sum.saldo || 0);
@@ -637,6 +859,7 @@ export const checkAvailability = async (req: Request, res: Response) => {
 
 export const checkAvailabilityBatch = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const { proposalIds } = req.body;
     if (!proposalIds || !Array.isArray(proposalIds) || proposalIds.length === 0) {
       res.status(400).json({ error: 'Proposal IDs array is required' });
@@ -649,8 +872,23 @@ export const checkAvailabilityBatch = async (req: Request, res: Response) => {
 
     let detectedTag = 'ZAKAT';
 
-    const allPrograms = await prisma.program.findMany({
-      include: { pilar: true }
+    const [allProgramsBase, programRkats] = await Promise.all([
+      prisma.program.findMany({
+        include: { pilar: true }
+      }),
+      prisma.programRkat.findMany({
+        where: { tahun_anggaran: fiscalYear }
+      })
+    ]);
+    const rkatMap = new Map(programRkats.map(r => [r.program_code, r]));
+    const allPrograms = allProgramsBase.map(prog => {
+      const yr = rkatMap.get(prog.code);
+      return {
+        ...prog,
+        name: yr?.name || prog.name,
+        budget_rkat: yr ? yr.budget_rkat : (fiscalYear === DEFAULT_FISCAL_YEAR ? (prog.budget_rkat ?? 0) : 0),
+        rkat_details: yr ? yr.rkat_details : (fiscalYear === DEFAULT_FISCAL_YEAR ? prog.rkat_details : null)
+      };
     });
 
     for (const id of proposalIds) {
@@ -724,7 +962,7 @@ export const checkAvailabilityBatch = async (req: Request, res: Response) => {
             _sum: { debit: true },
             where: {
               coa_code: { startsWith: '5' },
-              realisasi: { rkat_id: { in: matchRkatIds } }
+              realisasi: { tahun_anggaran: fiscalYear, rkat_id: { in: matchRkatIds } }
             }
           });
           const terpakai = Number(journalSum._sum.debit || 0);
@@ -744,7 +982,7 @@ export const checkAvailabilityBatch = async (req: Request, res: Response) => {
             _sum: { debit: true },
             where: {
               coa_code: { startsWith: '5' },
-              realisasi: { rkat_id: progCode }
+              realisasi: { tahun_anggaran: fiscalYear, rkat_id: progCode }
             }
           });
           const terpakai = Number(journalSum._sum.debit || 0);
@@ -781,21 +1019,21 @@ export const checkAvailabilityBatch = async (req: Request, res: Response) => {
 
     const accountsSum = await prisma.bankAccount.aggregate({
       _sum: { saldo: true },
-      where: { kelompok_dana: detectedTag }
+      where: { kelompok_dana: detectedTag, tahun_anggaran: fiscalYear }
     });
     const totalSaldoKasRiil = Number(accountsSum._sum.saldo || 0);
 
     const zakatSum = await prisma.bankAccount.aggregate({
       _sum: { saldo: true },
-      where: { kelompok_dana: 'ZAKAT' }
+      where: { kelompok_dana: 'ZAKAT', tahun_anggaran: fiscalYear }
     });
     const isttSum = await prisma.bankAccount.aggregate({
       _sum: { saldo: true },
-      where: { kelompok_dana: 'INFAK_TIDAK_TERIKAT' }
+      where: { kelompok_dana: 'INFAK_TIDAK_TERIKAT', tahun_anggaran: fiscalYear }
     });
     const istSum = await prisma.bankAccount.aggregate({
       _sum: { saldo: true },
-      where: { kelompok_dana: 'INFAK_TERIKAT' }
+      where: { kelompok_dana: 'INFAK_TERIKAT', tahun_anggaran: fiscalYear }
     });
 
     const saldoZakat = Number(zakatSum._sum.saldo || 0);
@@ -827,6 +1065,7 @@ export const checkAvailabilityBatch = async (req: Request, res: Response) => {
 
 export const previewDisbursement = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const { proposalId, proposalIds, selectedAccountId } = req.body;
     if ((!proposalId && (!proposalIds || proposalIds.length === 0)) || !selectedAccountId) {
       res.status(400).json({ error: 'Proposal ID atau daftar Proposal IDs dan Account ID wajib dipilih' });
@@ -859,7 +1098,7 @@ export const previewDisbursement = async (req: Request, res: Response) => {
       const nominal = Number(proposal.nominal || 0);
       totalNominal += nominal;
 
-      const resolved = await resolveDisbursementCoa(proposal, account, prisma);
+      const resolved = await resolveDisbursementCoa(proposal, account, prisma, fiscalYear);
       const debitCoaCode = resolved?.debitCoaCode || '519999999';
 
       let debitCoa = null;
@@ -925,6 +1164,7 @@ export const previewDisbursement = async (req: Request, res: Response) => {
 
 export const executeDisbursement = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const { proposalId, proposalIds, selectedAccountId, keterangan } = req.body;
     if ((!proposalId && (!proposalIds || proposalIds.length === 0)) || !selectedAccountId) {
       res.status(400).json({ error: 'Proposal ID atau daftar Proposal IDs dan Account ID wajib dipilih' });
@@ -986,7 +1226,7 @@ export const executeDisbursement = async (req: Request, res: Response) => {
       for (const proposal of proposals) {
         const nominal = Number(proposal.nominal || 0);
 
-        const resolved = await resolveDisbursementCoa(proposal, account, tx);
+        const resolved = await resolveDisbursementCoa(proposal, account, tx, fiscalYear);
         const debitCoaCode = resolved?.debitCoaCode || '519999999';
 
         const formattedKeterangan = formatDisbursementKeterangan(proposal);
@@ -1007,7 +1247,8 @@ export const executeDisbursement = async (req: Request, res: Response) => {
             rkat_id: proposal.rkat_activity_id || proposal.jenis_permohonan || 'GENERAL',
             tanggal: new Date(),
             keterangan: formattedKeterangan,
-            nrm: initialNrm
+            nrm: initialNrm,
+            tahun_anggaran: fiscalYear
           }
         });
 
@@ -1037,7 +1278,12 @@ export const executeDisbursement = async (req: Request, res: Response) => {
         // Update proposal status to Realisasi_Bantuan so it proceeds to Realisasi Bantuan queue
         await tx.proposal.update({
           where: { id: proposal.id } as any,
-          data: { status: 'Realisasi_Bantuan' }
+          data: {
+            status: 'Realisasi_Bantuan',
+            ...(proposal.tahun_anggaran < fiscalYear && !proposal.processed_year
+              ? { processed_year: fiscalYear }
+              : {})
+          }
         });
       }
 
@@ -1056,6 +1302,7 @@ export const executeDisbursement = async (req: Request, res: Response) => {
 
 export const executeReplenishment = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const { sourceBankId, allocations, keterangan } = req.body;
     // allocations array format: [{ targetAccountId: '...', nominal: 1000000 }]
     if (!sourceBankId || !allocations || !Array.isArray(allocations)) {
@@ -1092,7 +1339,8 @@ export const executeReplenishment = async (req: Request, res: Response) => {
           source_account_id: sourceBankId,
           nominal_total: new Prisma.Decimal(totalDitarik),
           tanggal: new Date(),
-          keterangan: keterangan || `[Mutasi Internal] Tarik Tunai dari ${bankSumber.nama_akun}`
+          keterangan: keterangan || `[Mutasi Internal] Tarik Tunai dari ${bankSumber.nama_akun}`,
+          tahun_anggaran: fiscalYear
         }
       });
 
@@ -1100,7 +1348,8 @@ export const executeReplenishment = async (req: Request, res: Response) => {
       const realisasiTrx = await tx.realisasi.create({
         data: {
           tanggal: new Date(),
-          keterangan: `[Mutasi Internal] Tarik Tunai dari ${bankSumber.nama_akun} ke Laci Kasir`
+          keterangan: `[Mutasi Internal] Tarik Tunai dari ${bankSumber.nama_akun} ke Laci Kasir`,
+          tahun_anggaran: fiscalYear
         }
       });
 
@@ -1169,9 +1418,14 @@ export const executeReplenishment = async (req: Request, res: Response) => {
 
 export const getJournalEntries = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const { startDate, endDate, page, limit, search, coaCodes } = req.query;
 
-    const whereClause: any = {};
+    const whereClause: any = {
+      realisasi: {
+        tahun_anggaran: fiscalYear
+      }
+    };
 
     if (startDate || endDate) {
       whereClause.realisasi = whereClause.realisasi || {};
@@ -1271,11 +1525,16 @@ export const getJournalEntries = async (req: Request, res: Response) => {
 
 export const getCoaSummaries = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const { startDate, endDate } = req.query;
 
-    const whereClause: any = {};
+    const whereClause: any = {
+      realisasi: {
+        tahun_anggaran: fiscalYear
+      }
+    };
     if (startDate || endDate) {
-      whereClause.realisasi = {};
+      whereClause.realisasi = whereClause.realisasi || {};
       if (startDate) {
         whereClause.realisasi.tanggal = {
           gte: new Date(`${startDate}T00:00:00.000Z`)
@@ -1317,6 +1576,7 @@ export const getCoaSummaries = async (req: Request, res: Response) => {
 // ==========================================
 export const createManualExpense = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const { sourceAccountId, type, nominal, judul, keterangan, tanggalTransaksi, tanggalCatatan, kategoriBiaya, breakdownItems } = req.body;
 
     const hasBreakdown = Array.isArray(breakdownItems) && breakdownItems.length > 0;
@@ -1402,7 +1662,8 @@ export const createManualExpense = async (req: Request, res: Response) => {
           rkatId: item.rkat_id || null,
           coa_code: item.coa_code || null,
           coaCode: item.coa_code || null,
-          nama_penerima: itemNama || null
+          nama_penerima: itemNama || null,
+          tahun_anggaran: fiscalYear
         };
         mutations.push(newDraft);
       });
@@ -1420,7 +1681,8 @@ export const createManualExpense = async (req: Request, res: Response) => {
         nominal: Number(nominal),
         type: 'KREDIT', // Selalu KREDIT (Pengeluaran)
         status: 'PENDING',
-        kategori_biaya: kategoriBiaya || 'Lain-lain'
+        kategori_biaya: kategoriBiaya || 'Lain-lain',
+        tahun_anggaran: fiscalYear
       };
       mutations.push(newDraft);
     }
@@ -1443,8 +1705,12 @@ export const createManualExpense = async (req: Request, res: Response) => {
 // ==========================================
 export const checkLedgerHealth = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     // 1. Overall ledger totals using aggregation
     const overallAgg = await prisma.journalEntry.aggregate({
+      where: {
+        realisasi: { tahun_anggaran: fiscalYear }
+      },
       _sum: {
         debit: true,
         kredit: true
@@ -1457,6 +1723,9 @@ export const checkLedgerHealth = async (req: Request, res: Response) => {
     // 2. Find unbalanced transactions using aggregation
     const unbalancedGroups = await prisma.journalEntry.groupBy({
       by: ['transaksi_id'],
+      where: {
+        realisasi: { tahun_anggaran: fiscalYear }
+      },
       _sum: {
         debit: true,
         kredit: true
@@ -1488,20 +1757,24 @@ export const checkLedgerHealth = async (req: Request, res: Response) => {
     }
 
     // 3. Bank reconciliation check using aggregation
-    const accounts = await prisma.bankAccount.findMany({
-      include: { coa: true }
-    });
-
-    const bankAggregates = await prisma.journalEntry.groupBy({
-      by: ['account_id'],
-      _sum: {
-        debit: true,
-        kredit: true
-      },
-      where: {
-        account_id: { not: null }
-      }
-    });
+    const [accounts, yearSaldoMap, bankAggregates] = await Promise.all([
+      prisma.bankAccount.findMany({
+        where: { tahun_anggaran: fiscalYear },
+        include: { coa: true }
+      }),
+      getYearSaldoAwalMap(fiscalYear),
+      prisma.journalEntry.groupBy({
+        by: ['account_id'],
+        _sum: {
+          debit: true,
+          kredit: true
+        },
+        where: {
+          account_id: { not: null },
+          realisasi: { tahun_anggaran: fiscalYear }
+        }
+      })
+    ]);
 
     const bankAggMap: Record<string, { debit: number; kredit: number }> = {};
     for (const agg of bankAggregates) {
@@ -1518,7 +1791,10 @@ export const checkLedgerHealth = async (req: Request, res: Response) => {
       const agg = bankAggMap[acc.account_id] || { debit: 0, kredit: 0 };
       const accDebit = agg.debit;
       const accKredit = agg.kredit;
-      const calculatedBalance = Number(acc.coa?.saldo_awal || 0) + accDebit - accKredit;
+      const baseSaldoAwal = yearSaldoMap.has(acc.coa_code)
+        ? yearSaldoMap.get(acc.coa_code)!
+        : (fiscalYear === DEFAULT_FISCAL_YEAR ? Number(acc.coa?.saldo_awal || 0) : 0);
+      const calculatedBalance = baseSaldoAwal + accDebit - accKredit;
       const currentSaldo = Number(acc.saldo || 0);
       const difference = Math.abs(calculatedBalance - currentSaldo);
 
@@ -1527,7 +1803,7 @@ export const checkLedgerHealth = async (req: Request, res: Response) => {
         nama_akun: acc.nama_akun,
         tipe_kas: acc.tipe_kas,
         coa_code: acc.coa_code,
-        saldo_awal: Number(acc.coa?.saldo_awal || 0),
+        saldo_awal: baseSaldoAwal,
         totalDebit: accDebit,
         totalKredit: accKredit,
         calculatedBalance,
@@ -1561,12 +1837,22 @@ export const checkLedgerHealth = async (req: Request, res: Response) => {
 
 export const syncBankBalances = async (req: Request, res: Response): Promise<void> => {
   try {
-    const accounts = await prisma.bankAccount.findMany({ include: { coa: true } });
-    const bankAggregates = await prisma.journalEntry.groupBy({
-      by: ['account_id'],
-      _sum: { debit: true, kredit: true },
-      where: { account_id: { not: null } }
-    });
+    const fiscalYear = getFiscalYear(req);
+    const [accounts, yearSaldoMap, bankAggregates] = await Promise.all([
+      prisma.bankAccount.findMany({
+        where: { tahun_anggaran: fiscalYear },
+        include: { coa: true }
+      }),
+      getYearSaldoAwalMap(fiscalYear),
+      prisma.journalEntry.groupBy({
+        by: ['account_id'],
+        _sum: { debit: true, kredit: true },
+        where: {
+          account_id: { not: null },
+          realisasi: { tahun_anggaran: fiscalYear }
+        }
+      })
+    ]);
 
     const bankAggMap: Record<string, { debit: number; kredit: number }> = {};
     for (const agg of bankAggregates) {
@@ -1583,7 +1869,10 @@ export const syncBankBalances = async (req: Request, res: Response): Promise<voi
       const agg = bankAggMap[acc.account_id] || { debit: 0, kredit: 0 };
       const accDebit = agg.debit;
       const accKredit = agg.kredit;
-      const calculatedBalance = Number(acc.coa?.saldo_awal || 0) + accDebit - accKredit;
+      const baseSaldoAwal = yearSaldoMap.has(acc.coa_code)
+        ? yearSaldoMap.get(acc.coa_code)!
+        : (fiscalYear === DEFAULT_FISCAL_YEAR ? Number(acc.coa?.saldo_awal || 0) : 0);
+      const calculatedBalance = baseSaldoAwal + accDebit - accKredit;
 
       await prisma.bankAccount.update({
         where: { account_id: acc.account_id },
@@ -1601,7 +1890,9 @@ export const syncBankBalances = async (req: Request, res: Response): Promise<voi
 
 export const getReplenishments = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const list = await prisma.cashMutation.findMany({
+      where: { tahun_anggaran: fiscalYear },
       include: {
         sourceAccount: true,
         details: {
@@ -1622,6 +1913,7 @@ export const getReplenishments = async (req: Request, res: Response) => {
 
 export const migrateBukuBesar = async (req: Request, res: Response): Promise<void> => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const { transactions, force, allowDuplicates } = req.body;
     const shouldSkipDeduplication = force === true || allowDuplicates === true;
 
@@ -1634,8 +1926,10 @@ export const migrateBukuBesar = async (req: Request, res: Response): Promise<voi
     let skippedCount = 0;
     const errors: any[] = [];
 
-    // Pre-fetch all bank accounts to cache them in memory and avoid querying the DB for every row
-    const bankAccounts = await prisma.bankAccount.findMany();
+    // Pre-fetch all bank accounts for active fiscalYear
+    const bankAccounts = await prisma.bankAccount.findMany({
+      where: { tahun_anggaran: fiscalYear }
+    });
     const bankAccountMap = new Map(bankAccounts.map(b => [String(b.coa_code).trim(), b.account_id]));
 
     // Pre-fetch candidate realisasi records for all dates present in the batch
@@ -1645,6 +1939,7 @@ export const migrateBukuBesar = async (req: Request, res: Response): Promise<voi
 
     const candidateRealisasis = await prisma.realisasi.findMany({
       where: {
+        tahun_anggaran: fiscalYear,
         tanggal: { in: dates }
       },
       include: {
@@ -1725,6 +2020,7 @@ export const migrateBukuBesar = async (req: Request, res: Response): Promise<voi
                 tanggal: new Date(row.tanggal),
                 keterangan: row.keterangan || 'Transaksi Historis',
                 nrm: row.nrm || null,
+                tahun_anggaran: fiscalYear
               }
             });
 
@@ -1799,6 +2095,7 @@ export const migrateBukuBesar = async (req: Request, res: Response): Promise<voi
                   tanggal: new Date(row.tanggal),
                   keterangan: row.keterangan || 'Transaksi Historis',
                   nrm: row.nrm || null,
+                  tahun_anggaran: fiscalYear
                 }
               });
 
@@ -1872,6 +2169,7 @@ export const migrateBukuBesar = async (req: Request, res: Response): Promise<voi
 
 export const createManualJournalEntry = async (req: Request, res: Response): Promise<void> => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const { tanggal, nominal, coa_debit, coa_kredit, keterangan, nrm } = req.body;
 
     if (!tanggal || !nominal || Number(nominal) <= 0 || !coa_debit || !coa_kredit || !keterangan) {
@@ -1903,7 +2201,9 @@ export const createManualJournalEntry = async (req: Request, res: Response): Pro
       return;
     }
 
-    const bankAccounts = await prisma.bankAccount.findMany();
+    const bankAccounts = await prisma.bankAccount.findMany({
+      where: { tahun_anggaran: fiscalYear }
+    });
     const bankAccountMap = new Map(bankAccounts.map(b => [String(b.coa_code).trim(), b.account_id]));
 
     const debitAccountId = bankAccountMap.get(coaDebitStr) || null;
@@ -1931,6 +2231,7 @@ export const createManualJournalEntry = async (req: Request, res: Response): Pro
           tanggal: trxDate,
           keterangan: String(keterangan).trim(),
           nrm: nrm || null,
+          tahun_anggaran: fiscalYear
         }
       });
 
@@ -1987,13 +2288,15 @@ export const createManualJournalEntry = async (req: Request, res: Response): Pro
 
 export const getTransitEntries = async (req: Request, res: Response): Promise<void> => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const results: any[] = [];
 
     // 1. Fetch from Prisma JournalEntry (COA 49000001)
     const transitCredits = await prisma.journalEntry.findMany({
       where: {
         coa_code: '49000001',
-        kredit: { gt: 0 }
+        kredit: { gt: 0 },
+        realisasi: { tahun_anggaran: fiscalYear }
       },
       include: {
         realisasi: true,
@@ -2010,6 +2313,7 @@ export const getTransitEntries = async (req: Request, res: Response): Promise<vo
       // Check allocated receipts for this transit
       const linkedReceipts = await prisma.penerimaanZis.aggregate({
         where: {
+          tahun_anggaran: fiscalYear,
           OR: [
             { no_kuitansi: { contains: c.transaksi_id } },
             { keterangan: { contains: c.transaksi_id } }
@@ -2046,12 +2350,13 @@ export const getTransitEntries = async (req: Request, res: Response): Promise<vo
       let fileUpdated = false;
       
       for (const m of muts) {
+        if ((m.tahun_anggaran ?? DEFAULT_FISCAL_YEAR) !== fiscalYear) continue;
         // STRICT RULE 1: Only DEBIT mutations (money in), NEVER KREDIT (money out)
         if (m.type === 'KREDIT') continue;
 
         // Dynamic DB Scan: Find all Realisasi linked to this mutation (nrm === m.id)
         const linkedRealisasi = await prisma.realisasi.findMany({
-          where: { nrm: m.id },
+          where: { nrm: m.id, tahun_anggaran: fiscalYear },
           select: { transaksi_id: true }
         });
         const linkedTxIds = linkedRealisasi.map(r => r.transaksi_id);
@@ -2059,6 +2364,7 @@ export const getTransitEntries = async (req: Request, res: Response): Promise<vo
         const linkedReceipts = linkedTxIds.length > 0
           ? await prisma.penerimaanZis.aggregate({
               where: {
+                tahun_anggaran: fiscalYear,
                 transaksi_id: { in: linkedTxIds },
                 status_simba: { not: 'FAILED' }
               },
@@ -2185,7 +2491,8 @@ export const getProposalJournalDetail = async (req: Request, res: Response): Pro
 
     // Fallback: If no journal entry yet or missing debit info, resolve from CoaMappingRule
     if (!debitEntry) {
-      const resolved = await resolveDisbursementCoa(proposal, null, prisma);
+      const fiscalYear = getFiscalYear(req);
+      const resolved = await resolveDisbursementCoa(proposal, null, prisma, fiscalYear);
       const coaRec = await prisma.chartOfAccounts.findFirst({
         where: { coa_code: resolved.debitCoaCode }
       });

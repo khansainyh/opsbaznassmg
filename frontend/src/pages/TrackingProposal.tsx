@@ -12,6 +12,7 @@ import { cn, getMustahikDisplayName } from '../lib/utils';
 import { ProposalMemo } from '../data/proposalMemoData';
 import { kecamatanKelurahanSemarang } from '../data/kecamatanKelurahan';
 import { useAuth } from '../context/AuthContext';
+import { useFiscalYear } from '../context/FiscalYearContext';
 
 interface TrackingProposalProps {
   data: ProposalMemo[];
@@ -431,10 +432,11 @@ function SearchableDropdown({
 
 export default function TrackingProposal({ data, onUpdate }: TrackingProposalProps) {
   const { user } = useAuth();
+  const { fiscalYear } = useFiscalYear();
   const isSuperAdmin = user?.role === 'Super_Admin';
 
   const [searchTerm, setSearchTerm] = useState('');
-  const [selectedYear, setSelectedYear] = useState(new Date().getFullYear().toString());
+  const [selectedYear, setSelectedYear] = useState(String(fiscalYear));
   const [selectedMonth, setSelectedMonth] = useState('Semua');
   const [selectedMemo, setSelectedMemo] = useState('Semua');
   const [selectedStatus, setSelectedStatus] = useState('Semua Status');
@@ -695,7 +697,8 @@ export default function TrackingProposal({ data, onUpdate }: TrackingProposalPro
         if (!asalOk) return false;
 
         const date = new Date(item.tanggalMasuk);
-        const yearOk = date.getFullYear().toString() === selectedYear;
+        const isCarryOver = Boolean(item.tahunAnggaran && item.tahunAnggaran < fiscalYear);
+        const yearOk = selectedYear === 'Semua' || date.getFullYear().toString() === selectedYear || (selectedYear === String(fiscalYear) && isCarryOver);
         const monthOk = selectedMonth === 'Semua' || (date.getMonth()+1).toString().padStart(2,'0') === MONTH_MAP[selectedMonth];
         const memoOk = matchesMemoFilter(item.memoSource, item.hasMemo, selectedMemo);
         const statusOk = matchesStatus(item.status, selectedStatus);
@@ -1123,7 +1126,14 @@ export default function TrackingProposal({ data, onUpdate }: TrackingProposalPro
                           <span className="text-[9px] font-bold text-purple-700 bg-purple-50 px-1.5 py-0.5 rounded border border-purple-100 w-fit">Jalur Direct</span>
                         </div>
                       ) : (
-                        <span className="text-sm font-black text-slate-900 bg-slate-100 px-2 py-1 rounded-md">{item.agendaNo || '-'}</span>
+                        <div className="flex flex-col gap-0.5">
+                          <span className="text-sm font-black text-slate-900 bg-slate-100 px-2 py-1 rounded-md w-fit">{item.agendaNo || '-'}</span>
+                          {item.tahunAnggaran && item.tahunAnggaran < fiscalYear && (
+                            <span className="text-[9px] font-bold text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded border border-amber-200 w-fit">
+                              Bawaan {item.tahunAnggaran}
+                            </span>
+                          )}
+                        </div>
                       )}
                     </td>
                     <td className="px-5 py-3 whitespace-nowrap">

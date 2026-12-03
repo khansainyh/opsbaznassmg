@@ -2,9 +2,11 @@ import { Request, Response } from 'express';
 import prisma from '../utils/prisma';
 import { Prisma, StatusPengajuan } from '@prisma/client';
 import { syncRealisasiFromProposal } from './proposal.controller';
+import { getFiscalYear, buildCarryOverWhere, PROPOSAL_TERMINAL_STATUSES } from '../middlewares/fiscalYear';
 
 export const getPenyaluranZis = async (req: Request, res: Response): Promise<void> => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const ALLOWED_STATUS_LIST = [
       'ACC',
       'Pencairan_Dana',
@@ -24,12 +26,17 @@ export const getPenyaluranZis = async (req: Request, res: Response): Promise<voi
 
     const proposals = await prisma.proposal.findMany({
       where: {
-        NOT: {
-          jenis_pengajuan: 'OBS'
-        },
-        OR: [
-          { status: { in: ALLOWED_STATUS_LIST as any } },
-          { memo_source: 'DIRECT_PENYALURAN' }
+        AND: [
+          buildCarryOverWhere(fiscalYear, PROPOSAL_TERMINAL_STATUSES),
+          {
+            NOT: {
+              jenis_pengajuan: 'OBS'
+            },
+            OR: [
+              { status: { in: ALLOWED_STATUS_LIST as any } },
+              { memo_source: 'DIRECT_PENYALURAN' }
+            ]
+          }
         ]
       },
       select: {
@@ -128,6 +135,7 @@ export const getPenyaluranZis = async (req: Request, res: Response): Promise<voi
     }
 
     const mappingRules = await prisma.coaMappingRule.findMany({
+      where: { tahun_anggaran: fiscalYear },
       include: { debitCoa: true }
     });
     const allCoa = await prisma.chartOfAccounts.findMany();
@@ -334,6 +342,7 @@ export const getPenyaluranZis = async (req: Request, res: Response): Promise<voi
 
 export const createDirectPenyaluran = async (req: Request, res: Response): Promise<void> => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const {
       mustahik_id,
       nama_pemohon,
@@ -427,7 +436,8 @@ export const createDirectPenyaluran = async (req: Request, res: Response): Promi
         volume: Number(volume) || 1,
         rekomendasi_unit_cost: rekomendasi_unit_cost ? Number(rekomendasi_unit_cost) : parsedNominal,
         status: 'ACC',
-        mustahik_id: mustahikRecord.id
+        mustahik_id: mustahikRecord.id,
+        tahun_anggaran: fiscalYear
       },
       include: {
         program: true,
@@ -438,7 +448,7 @@ export const createDirectPenyaluran = async (req: Request, res: Response): Promi
     // Create PengajuanPencairan record so it instantly appears in Antrean Pencairan Keuangan
     const randomSuffix = Math.random().toString(36).substring(2, 6).toUpperCase();
     const uid = newProposal.agenda_no > 0 ? String(newProposal.agenda_no).padStart(4, '0') : `${Date.now().toString().slice(-6)}-${randomSuffix}`;
-    const noPengajuanStr = `PP-DIR/${new Date().getFullYear()}/${uid}`;
+    const noPengajuanStr = `PP-DIR/${fiscalYear}/${uid}`;
 
     await prisma.pengajuanPencairan.create({
       data: {
@@ -449,7 +459,8 @@ export const createDirectPenyaluran = async (req: Request, res: Response): Promi
         keterangan: `${nama_pemohon} - ${keterangan || 'Penyaluran ZIS'}`,
         nominal: new Prisma.Decimal(parsedNominal),
         status: StatusPengajuan.CAIR,
-        sumber_dana: computedDana
+        sumber_dana: computedDana,
+        tahun_anggaran: fiscalYear
       }
     });
 
@@ -559,6 +570,7 @@ export const updatePenyaluranZis = async (req: Request, res: Response): Promise<
 
 export const bulkMigratePenyaluranZis = async (req: Request, res: Response): Promise<void> => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const { items } = req.body;
     if (!items || !Array.isArray(items) || items.length === 0) {
       res.status(400).json({ error: 'Data migrasi tidak boleh kosong.' });
@@ -705,7 +717,8 @@ export const bulkMigratePenyaluranZis = async (req: Request, res: Response): Pro
             volume: 1,
             rekomendasi_unit_cost: nominal,
             status: statusValue,
-            mustahik_id: mustahik.id
+            mustahik_id: mustahik.id,
+            tahun_anggaran: fiscalYear
           }
         });
 
@@ -717,7 +730,8 @@ export const bulkMigratePenyaluranZis = async (req: Request, res: Response): Pro
               rkat_id: kodeRkat ? String(kodeRkat) : (matchedProg ? matchedProg.code : 'GENERAL'),
               tanggal: effectiveTglPencairan,
               keterangan: `Bantuan ${matchedProg?.name || jenisPermohonan} an. ${namaPemohon}, ${alamat}`,
-              nrm: mustahik.nrm || null
+              nrm: mustahik.nrm || null,
+              tahun_anggaran: fiscalYear
             }
           });
 
@@ -739,7 +753,7 @@ export const bulkMigratePenyaluranZis = async (req: Request, res: Response): Pro
           });
 
           // Ensure kredit COA (Kas / Bank) exists
-          const defaultBank = await tx.bankAccount.findFirst();
+          const defaultBank = await tx.bankAccount.findFirst({ where: { tahun_anggaran: fiscalYear } });
           const kreditCoaCode = defaultBank?.coa_code || '1110101';
           const accountId = defaultBank?.account_id || null;
 
@@ -790,7 +804,8 @@ export const bulkMigratePenyaluranZis = async (req: Request, res: Response): Pro
                 keterangan: `${namaPemohon} - ${keterangan || 'Penyaluran ZIS'}`,
                 nominal: new Prisma.Decimal(nominal),
                 status: StatusPengajuan.CAIR,
-                sumber_dana: computedDana
+                sumber_dana: computedDana,
+                tahun_anggaran: fiscalYear
               }
             });
           }

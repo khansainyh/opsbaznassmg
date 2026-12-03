@@ -4,6 +4,7 @@ import path from 'path';
 import prisma from '../utils/prisma';
 import { Prisma } from '@prisma/client';
 import { PROGRAM_KODE_TO_RKAT_MAP } from './penerimaan-zis.controller';
+import { DEFAULT_FISCAL_YEAR, getFiscalYear } from '../middlewares/fiscalYear';
 
 const filePath = path.join(__dirname, '../data/mutations.json');
 
@@ -65,15 +66,23 @@ const writeMutations = (data: any[]) => {
 
 export const getMutations = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const mutations = readMutations();
     
-    // Find all bank accounts to assign dynamically if bankAccountId is empty
+    // Find all bank accounts for active fiscalYear to assign dynamically if bankAccountId is empty
     const bankAccounts = await prisma.bankAccount.findMany({
-      where: { tipe_kas: 'BANK' }
+      where: { tipe_kas: 'BANK', tahun_anggaran: fiscalYear }
     });
 
     let updated = false;
-    const mapped = mutations.map(m => {
+    const mappedAll = mutations.map(m => {
+      if (!m.tahun_anggaran) {
+        m.tahun_anggaran = DEFAULT_FISCAL_YEAR;
+        updated = true;
+      }
+      if (m.tahun_anggaran !== fiscalYear) {
+        return m;
+      }
       // Normalize RKAT and COA keys
       m.rkatId = m.rkatId || m.rkat_id || null;
       m.rkat_id = m.rkatId;
@@ -116,10 +125,11 @@ export const getMutations = async (req: Request, res: Response) => {
     });
 
     if (updated) {
-      writeMutations(mapped);
+      writeMutations(mappedAll);
     }
 
-    res.status(200).json(mapped);
+    const filtered = mappedAll.filter(m => (m.tahun_anggaran ?? DEFAULT_FISCAL_YEAR) === fiscalYear);
+    res.status(200).json(filtered);
   } catch (error) {
     res.status(500).json({ error: String(error) });
   }
@@ -127,6 +137,7 @@ export const getMutations = async (req: Request, res: Response) => {
 
 export const createMutation = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const { tanggal, bankAccountId, keteranganBank, nominal, type } = req.body;
     if (!tanggal || !bankAccountId || !keteranganBank || !nominal) {
       res.status(400).json({ error: 'Tanggal, bankAccount, keteranganBank, dan nominal wajib diisi' });
@@ -151,7 +162,8 @@ export const createMutation = async (req: Request, res: Response) => {
       keteranganBank,
       nominal: Number(nominal),
       type: type === 'KREDIT' ? 'KREDIT' : 'DEBIT',
-      status: 'PENDING'
+      status: 'PENDING',
+      tahun_anggaran: fiscalYear
     };
 
     mutations.push(newMutation);
@@ -220,6 +232,7 @@ export const updateMutation = async (req: Request, res: Response) => {
 
 export const bulkCreateMutations = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const { bankAccountId, items } = req.body;
     if (!bankAccountId || !items || !Array.isArray(items) || items.length === 0) {
       res.status(400).json({ error: 'Data bankAccountId dan list items wajib dikirim' });
@@ -252,7 +265,8 @@ export const bulkCreateMutations = async (req: Request, res: Response) => {
         keteranganBank,
         nominal: Number(nominal),
         type: type === 'KREDIT' ? 'KREDIT' : 'DEBIT',
-        status: 'PENDING'
+        status: 'PENDING',
+        tahun_anggaran: fiscalYear
       };
 
       mutations.push(newMutation);
@@ -289,6 +303,7 @@ export const deleteMutation = async (req: Request, res: Response) => {
 
 export const reconcileMutation = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const id = String(req.params.id);
     const { muzakkiId, muzakkiName, coaCode, rkatId, sumberDana, keteranganRealisasi, userName } = req.body;
 
@@ -301,6 +316,7 @@ export const reconcileMutation = async (req: Request, res: Response) => {
     }
 
     const mutation = mutations[mutationIndex];
+    const effectiveYear = mutation.tahun_anggaran ?? fiscalYear;
     const isEdit = mutation.status === 'RECONCILED';
     const isDebit = mutation.type !== 'KREDIT';
 
@@ -312,11 +328,11 @@ export const reconcileMutation = async (req: Request, res: Response) => {
     let existingRealisasi: any = null;
     if (isEdit) {
       existingRealisasi = await prisma.realisasi.findFirst({
-        where: { nrm: id }
+        where: { nrm: id, tahun_anggaran: effectiveYear }
       });
       if (!existingRealisasi && isDebit) {
         const pz = await prisma.penerimaanZis.findUnique({
-          where: { no_kuitansi: `BSZ-MUT-${id}` }
+          where: { no_kuitansi_tahun_anggaran: { no_kuitansi: `BSZ-MUT-${id}`, tahun_anggaran: effectiveYear } }
         });
         if (pz && pz.transaksi_id) {
           existingRealisasi = await prisma.realisasi.findUnique({
@@ -334,11 +350,13 @@ export const reconcileMutation = async (req: Request, res: Response) => {
       where: { account_id: mutation.bankAccountId } as any
     }) as any;
 
-    if (!bankAccount) {
-      const allAccounts = await prisma.bankAccount.findMany();
+    if (!bankAccount || bankAccount.tahun_anggaran !== effectiveYear) {
+      const allAccounts = await prisma.bankAccount.findMany({
+        where: { tahun_anggaran: effectiveYear }
+      });
       const matched = allAccounts.find(a => 
-        a.nama_akun.toLowerCase().includes(mutation.bankName.toLowerCase()) ||
-        mutation.bankName.toLowerCase().includes(a.nama_akun.toLowerCase())
+        a.nama_akun.toLowerCase().includes((mutation.bankName || '').toLowerCase()) ||
+        (mutation.bankName || '').toLowerCase().includes(a.nama_akun.toLowerCase())
       ) as any;
       if (matched) {
         bankAccount = matched;
@@ -412,7 +430,8 @@ export const reconcileMutation = async (req: Request, res: Response) => {
             rkat_id: rkatId || null,
             tanggal: new Date(mutation.tanggal),
             keterangan: realisasiKeterangan,
-            nrm: id
+            nrm: id,
+            tahun_anggaran: effectiveYear
           }
         });
       }
@@ -470,7 +489,7 @@ export const reconcileMutation = async (req: Request, res: Response) => {
         const noKuitansi = `BSZ-MUT-${mutation.id}`;
         if (isEdit) {
           await tx.penerimaanZis.update({
-            where: { no_kuitansi: noKuitansi },
+            where: { no_kuitansi_tahun_anggaran: { no_kuitansi: noKuitansi, tahun_anggaran: effectiveYear } },
             data: {
               muzakki_id: muzakkiId || null,
               rkat_id: rkatId || null,
@@ -484,7 +503,7 @@ export const reconcileMutation = async (req: Request, res: Response) => {
           });
         } else {
           const existingKuitansi = await tx.penerimaanZis.findUnique({
-            where: { no_kuitansi: noKuitansi }
+            where: { no_kuitansi_tahun_anggaran: { no_kuitansi: noKuitansi, tahun_anggaran: effectiveYear } }
           });
 
           if (!existingKuitansi) {
@@ -501,7 +520,8 @@ export const reconcileMutation = async (req: Request, res: Response) => {
                 tanggal_pembayaran: new Date(mutation.tanggal),
                 keterangan: keteranganRealisasi,
                 status_simba: 'PENDING',
-                transaksi_id: realisasi.transaksi_id
+                transaksi_id: realisasi.transaksi_id,
+                tahun_anggaran: effectiveYear
               }
             });
           }
@@ -555,6 +575,7 @@ export const reconcileMutation = async (req: Request, res: Response) => {
 
 export const identifyMutationAsPenerimaan = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const id = String(req.params.id);
     const { muzakkiId, rkatId, coaCode, userName, keterangan } = req.body;
 
@@ -567,6 +588,7 @@ export const identifyMutationAsPenerimaan = async (req: Request, res: Response) 
     }
 
     const mutation = mutations[mutationIndex];
+    const effectiveYear = mutation.tahun_anggaran ?? fiscalYear;
     const isEdit = mutation.status === 'RECONCILED';
 
     if (!muzakkiId || (!rkatId && !coaCode)) {
@@ -577,11 +599,11 @@ export const identifyMutationAsPenerimaan = async (req: Request, res: Response) 
     let existingRealisasi: any = null;
     if (isEdit) {
       existingRealisasi = await prisma.realisasi.findFirst({
-        where: { nrm: id }
+        where: { nrm: id, tahun_anggaran: effectiveYear }
       });
       if (!existingRealisasi) {
         const pz = await prisma.penerimaanZis.findUnique({
-          where: { no_kuitansi: `BSZ-MUT-${id}` }
+          where: { no_kuitansi_tahun_anggaran: { no_kuitansi: `BSZ-MUT-${id}`, tahun_anggaran: effectiveYear } }
         });
         if (pz && pz.transaksi_id) {
           existingRealisasi = await prisma.realisasi.findUnique({
@@ -612,11 +634,11 @@ export const identifyMutationAsPenerimaan = async (req: Request, res: Response) 
     }
 
     let bankAccount = await prisma.bankAccount.findUnique({ where: { account_id: mutation.bankAccountId } });
-    if (!bankAccount) {
-      const allAccounts = await prisma.bankAccount.findMany();
+    if (!bankAccount || bankAccount.tahun_anggaran !== effectiveYear) {
+      const allAccounts = await prisma.bankAccount.findMany({ where: { tahun_anggaran: effectiveYear } });
       const matched = allAccounts.find(a => 
-        a.nama_akun.toLowerCase().includes(mutation.bankName.toLowerCase()) ||
-        mutation.bankName.toLowerCase().includes(a.nama_akun.toLowerCase())
+        a.nama_akun.toLowerCase().includes((mutation.bankName || '').toLowerCase()) ||
+        (mutation.bankName || '').toLowerCase().includes(a.nama_akun.toLowerCase())
       );
       if (matched) {
         bankAccount = matched;
@@ -634,7 +656,7 @@ export const identifyMutationAsPenerimaan = async (req: Request, res: Response) 
     // Verify kuitansi is unique (only if not editing)
     if (!isEdit) {
       const existingKuitansi = await prisma.penerimaanZis.findUnique({
-        where: { no_kuitansi: noKuitansi }
+        where: { no_kuitansi_tahun_anggaran: { no_kuitansi: noKuitansi, tahun_anggaran: effectiveYear } }
       });
       if (existingKuitansi) {
         res.status(400).json({ error: 'Mutasi bank ini sudah teridentifikasi sebagai Penerimaan ZIS' });
@@ -695,7 +717,8 @@ export const identifyMutationAsPenerimaan = async (req: Request, res: Response) 
             rkat_id: rkatId || null,
             tanggal: new Date(mutation.tanggal),
             keterangan: formattedKeterangan,
-            nrm: id
+            nrm: id,
+            tahun_anggaran: effectiveYear
           }
         });
       }
@@ -741,7 +764,7 @@ export const identifyMutationAsPenerimaan = async (req: Request, res: Response) 
       const { kode_program: resolvedKode, jenis_program: resolvedJenis } = await resolveKodeAndJenisProgram(rkatId, req.body.kodeProgram, req.body.jenisProgram);
       if (isEdit) {
         await tx.penerimaanZis.update({
-          where: { no_kuitansi: noKuitansi },
+          where: { no_kuitansi_tahun_anggaran: { no_kuitansi: noKuitansi, tahun_anggaran: effectiveYear } },
           data: {
             muzakki_id: muzakkiId,
             rkat_id: rkatId || null,
@@ -767,7 +790,8 @@ export const identifyMutationAsPenerimaan = async (req: Request, res: Response) 
             tanggal_pembayaran: new Date(mutation.tanggal),
             keterangan: formattedKeterangan,
             status_simba: 'PENDING',
-            transaksi_id: realisasi.transaksi_id
+            transaksi_id: realisasi.transaksi_id,
+            tahun_anggaran: effectiveYear
           }
         });
       }

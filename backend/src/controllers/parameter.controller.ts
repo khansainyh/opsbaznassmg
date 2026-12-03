@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import prisma from '../utils/prisma';
 import { testDriveConnection } from '../utils/gdrive';
+import { DEFAULT_FISCAL_YEAR, getFiscalYear } from '../middlewares/fiscalYear';
 
 const defaultSurveyTemplate = JSON.stringify([
   { id: 'luasBangunan', section: 'A', sectionTitle: 'Bagian A: Kondisi Rumah', label: 'Luas Bangunan', options: [{ val: 3, label: '≤ 8 m² (Sangat sempit)' }, { val: 2, label: '8 m² - 10 m²' }, { val: 1, label: '> 10 m² (Lebih luas)' }] },
@@ -52,6 +53,7 @@ const defaultParams = [
 
 export const getParameters = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const deprecatedKeys = [
       'hak_amil_zakat_maal',
       'hak_amil_infak_sedekah',
@@ -66,27 +68,79 @@ export const getParameters = async (req: Request, res: Response) => {
       'upz_hak_salur_pengumpulan',
       'upz_hak_salur_pembantuan'
     ];
-    await prisma.systemParameter.deleteMany({
+
+    if (fiscalYear === DEFAULT_FISCAL_YEAR) {
+      await prisma.systemParameter.deleteMany({
+        where: {
+          key: { in: deprecatedKeys }
+        }
+      });
+
+      let params = await prisma.systemParameter.findMany();
+      for (const dp of defaultParams) {
+        const exists = params.some(p => p.key === dp.key);
+        if (!exists) {
+          const created = await prisma.systemParameter.create({
+            data: dp
+          });
+          params.push(created);
+        }
+      }
+
+      console.log(`📤 getParameters called (${fiscalYear}). Returning system parameters...`);
+      return res.status(200).json(params);
+    }
+
+    // For non-2026 workspaces: read/seed SystemParameterYear, falling back to 2026 SystemParameter values
+    await prisma.systemParameterYear.deleteMany({
       where: {
+        tahun_anggaran: fiscalYear,
         key: { in: deprecatedKeys }
       }
     });
 
-    let params = await prisma.systemParameter.findMany();
-    
-    // Check if each default parameter exists, otherwise insert it
-    for (const dp of defaultParams) {
-      const exists = params.some(p => p.key === dp.key);
-      if (!exists) {
-        const created = await prisma.systemParameter.create({
-          data: dp
+    const baseParams = await prisma.systemParameter.findMany();
+    let yearParams = await prisma.systemParameterYear.findMany({
+      where: { tahun_anggaran: fiscalYear }
+    });
+
+    const yearKeySet = new Set(yearParams.map(p => p.key));
+    const seedItems: { key: string; value: string; description: string | null; tahun_anggaran: number }[] = [];
+
+    for (const bp of baseParams) {
+      if (!yearKeySet.has(bp.key) && !deprecatedKeys.includes(bp.key)) {
+        seedItems.push({
+          key: bp.key,
+          value: bp.value,
+          description: bp.description,
+          tahun_anggaran: fiscalYear
         });
-        params.push(created);
+        yearKeySet.add(bp.key);
       }
     }
-    
-    console.log(`📤 getParameters called. Checking and returning system parameters...`);
-    res.status(200).json(params);
+    for (const dp of defaultParams) {
+      if (!yearKeySet.has(dp.key)) {
+        seedItems.push({
+          key: dp.key,
+          value: dp.value,
+          description: dp.description,
+          tahun_anggaran: fiscalYear
+        });
+        yearKeySet.add(dp.key);
+      }
+    }
+
+    if (seedItems.length > 0) {
+      await prisma.systemParameterYear.createMany({
+        data: seedItems,
+        skipDuplicates: true
+      });
+      yearParams = await prisma.systemParameterYear.findMany({
+        where: { tahun_anggaran: fiscalYear }
+      });
+    }
+
+    res.status(200).json(yearParams);
   } catch (error) {
     console.error('❌ getParameters failed:', error);
     res.status(500).json({ error: 'Failed to fetch parameters' });
@@ -95,7 +149,16 @@ export const getParameters = async (req: Request, res: Response) => {
 
 export const getParameterByKey = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const key = req.params.key as string;
+    if (fiscalYear !== DEFAULT_FISCAL_YEAR) {
+      const yearParam = await prisma.systemParameterYear.findUnique({
+        where: { key_tahun_anggaran: { key, tahun_anggaran: fiscalYear } }
+      });
+      if (yearParam) {
+        return res.status(200).json(yearParam);
+      }
+    }
     const param = await prisma.systemParameter.findUnique({
       where: { key }
     });
@@ -110,8 +173,17 @@ export const getParameterByKey = async (req: Request, res: Response) => {
 
 export const upsertParameter = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const { key, value, description } = req.body;
-    console.log(`📥 upsertParameter called with key: "${key}", value: "${value}"`);
+    console.log(`📥 upsertParameter called (${fiscalYear}) with key: "${key}", value: "${value}"`);
+    if (fiscalYear !== DEFAULT_FISCAL_YEAR) {
+      const yearParam = await prisma.systemParameterYear.upsert({
+        where: { key_tahun_anggaran: { key, tahun_anggaran: fiscalYear } },
+        update: { value, description },
+        create: { key, value, description, tahun_anggaran: fiscalYear }
+      });
+      return res.status(200).json(yearParam);
+    }
     const param = await prisma.systemParameter.upsert({
       where: { key },
       update: { value, description },

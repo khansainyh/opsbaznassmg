@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
+import { useFiscalYear } from '../context/FiscalYearContext';
 import { 
   CheckCircle2,
   XCircle,
@@ -14,6 +15,7 @@ import { motion } from 'motion/react';
 
 export default function PersetujuanOperasional() {
   const { user } = useAuth();
+  const { fiscalYear } = useFiscalYear();
   
   const [pendingList, setPendingList] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -193,7 +195,16 @@ export default function PersetujuanOperasional() {
               <tbody className="divide-y divide-slate-100 text-sm font-semibold text-slate-600">
                 {pendingList.map((item) => (
                   <tr key={item.id} className="hover:bg-slate-50/50 transition-colors">
-                    <td className="py-3 px-2 font-mono text-xs">{item.no_pengajuan}</td>
+                    <td className="py-3 px-2 font-mono text-xs">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span>{item.no_pengajuan}</span>
+                        {item.tahun_anggaran && item.tahun_anggaran < fiscalYear && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200 font-sans text-[10px] font-bold">
+                            Bawaan {item.tahun_anggaran}
+                          </span>
+                        )}
+                      </div>
+                    </td>
                     <td className="py-3 px-2 text-xs">
                       <p className="font-bold text-slate-800">{item.pengaju?.name}</p>
                       <p className="text-[10px] text-slate-400 uppercase tracking-wider">{cleanRoleName(item.pengaju?.role || '')}</p>

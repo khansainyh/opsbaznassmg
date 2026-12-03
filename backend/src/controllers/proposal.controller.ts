@@ -4,15 +4,19 @@ import prisma from '../utils/prisma';
 import { uploadToDrive, formatScanFileName, createFolderInDrive } from '../utils/gdrive';
 import path from 'path';
 import { formatDisbursementKeterangan } from '../utils/formatDisbursement';
+import { getFiscalYear, buildCarryOverWhere, PROPOSAL_TERMINAL_STATUSES } from '../middlewares/fiscalYear';
 
 export const getProposals = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
+    const whereClause = buildCarryOverWhere(fiscalYear, PROPOSAL_TERMINAL_STATUSES);
     const page = parseInt(req.query.page as string) || 1;
     const limit = parseInt(req.query.limit as string) || 50;
     const isPaginated = req.query.paginate === 'true' || req.query.page !== undefined;
 
     if (!isPaginated && req.query.all === 'true') {
       const proposals = await prisma.proposal.findMany({
+        where: whereClause,
         include: { program: true, mustahik: true }
       });
       const proposalIds = proposals.map(p => p.id);
@@ -36,8 +40,9 @@ export const getProposals = async (req: Request, res: Response) => {
     }
 
     const [total, proposals] = await prisma.$transaction([
-      prisma.proposal.count(),
+      prisma.proposal.count({ where: whereClause }),
       prisma.proposal.findMany({
+        where: whereClause,
         include: { program: true, mustahik: true },
         orderBy: { agenda_no: 'desc' },
         ...(isPaginated ? { skip: (page - 1) * limit, take: limit } : {})
@@ -109,6 +114,7 @@ export const getProposalById = async (req: Request, res: Response) => {
 
 export const createProposal = async (req: Request, res: Response): Promise<void> => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const body = { ...req.body };
     const file = req.file;
 
@@ -154,28 +160,30 @@ export const createProposal = async (req: Request, res: Response): Promise<void>
     const isObs = data.jenis_pengajuan === 'OBS' || String(data.jenis_pengajuan).toUpperCase() === 'OBS';
 
     if (isObs) {
-      // Penomoran khusus OBS: Terpisah dari proposal biasa, urut dari proposal OBS terakhir
+      // Penomoran khusus OBS: Terpisah dari proposal biasa, urut dari proposal OBS terakhir di tahun anggaran aktif
       if (!data.agenda_no) {
         const lastObs = await prisma.proposal.findFirst({
-          where: { jenis_pengajuan: 'OBS' },
+          where: { jenis_pengajuan: 'OBS', tahun_anggaran: fiscalYear },
           orderBy: { created_at: 'desc' },
           select: { agenda_no: true }
         });
         data.agenda_no = (lastObs?.agenda_no || 0) + 1;
       }
     } else {
-      // Penomoran Proposal Biasa: Mengikuti urutan dari proposal non-OBS terakhir yang baru dibuat/diubah
+      // Penomoran Proposal Biasa: Mengikuti urutan dari proposal non-OBS terakhir di tahun anggaran aktif
       if (!data.agenda_no) {
         const lastProposal = await prisma.proposal.findFirst({
           where: {
             NOT: { jenis_pengajuan: 'OBS' },
-            status: 'Registrasi'
+            status: 'Registrasi',
+            tahun_anggaran: fiscalYear
           },
           orderBy: { created_at: 'desc' },
           select: { agenda_no: true }
         }) || await prisma.proposal.findFirst({
           where: {
-            NOT: { jenis_pengajuan: 'OBS' }
+            NOT: { jenis_pengajuan: 'OBS' },
+            tahun_anggaran: fiscalYear
           },
           orderBy: { created_at: 'desc' },
           select: { agenda_no: true }
@@ -185,6 +193,8 @@ export const createProposal = async (req: Request, res: Response): Promise<void>
         if (data.agenda_no <= 0) data.agenda_no = 1;
       }
     }
+
+    data.tahun_anggaran = fiscalYear;
 
     let gdriveLink = null;
     let gdriveId = null;
@@ -212,6 +222,7 @@ export const createProposal = async (req: Request, res: Response): Promise<void>
 
 export const updateProposal = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const id = req.params.id as string;
     const body = { ...req.body };
     const files = req.files as Express.Multer.File[] | undefined;
@@ -436,6 +447,14 @@ export const updateProposal = async (req: Request, res: Response) => {
       data.file_gdrive_id = gdriveRes.id;
     }
 
+    const existingYearCheck = await prisma.proposal.findUnique({
+      where: { id },
+      select: { tahun_anggaran: true, processed_year: true }
+    });
+    if (existingYearCheck && existingYearCheck.tahun_anggaran < fiscalYear && !existingYearCheck.processed_year) {
+      data.processed_year = fiscalYear;
+    }
+
     const proposal = await prisma.proposal.update({
       where: { id },
       data: data
@@ -564,12 +583,21 @@ export const scanProposal = async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Harap upload file atau masukkan link Google Drive.' });
     }
 
+    const fiscalYear = getFiscalYear(req);
+    const existingForYear = await prisma.proposal.findUnique({
+      where: { id },
+      select: { tahun_anggaran: true, processed_year: true }
+    });
+
     const proposal = await prisma.proposal.update({
       where: { id },
       data: {
         file_gdrive_link: fileLinkToSave,
         ...(fileIdToSave ? { file_gdrive_id: fileIdToSave } : {}),
-        status: 'Review_Kabag_Administrasi'
+        status: 'Review_Kabag_Administrasi',
+        ...(existingForYear && existingForYear.tahun_anggaran < fiscalYear && !existingForYear.processed_year
+          ? { processed_year: fiscalYear }
+          : {})
       }
     });
 
@@ -582,13 +610,19 @@ export const scanProposal = async (req: Request, res: Response) => {
 
 export const syncNrmFromMustahik = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     console.log('Syncing NRMs and Journal entries for archived proposals...');
     // Find all proposals in status 'Selesai & Arsip' or 'Antrean_Arsip' or 'Antrean Arsip'
     const proposals = await prisma.proposal.findMany({
       where: {
-        status: {
-          in: ['Selesai & Arsip', 'Antrean_Arsip', 'Antrean Arsip', 'Selesai', 'Arsip']
-        }
+        AND: [
+          buildCarryOverWhere(fiscalYear, PROPOSAL_TERMINAL_STATUSES),
+          {
+            status: {
+              in: ['Selesai & Arsip', 'Antrean_Arsip', 'Antrean Arsip', 'Selesai', 'Arsip']
+            }
+          }
+        ]
       },
       include: {
         mustahik: true
@@ -663,6 +697,7 @@ export const syncNrmFromMustahik = async (req: Request, res: Response) => {
 
     // Return the updated list of all proposals
     const allProposals = await prisma.proposal.findMany({
+      where: buildCarryOverWhere(fiscalYear, PROPOSAL_TERMINAL_STATUSES),
       include: { program: true, mustahik: true }
     });
 
@@ -755,7 +790,8 @@ export async function syncRealisasiFromProposal(proposalId: string) {
               rkat_id: rkatId,
               tanggal: tanggal,
               keterangan: personKeterangan,
-              nrm: personNrm
+              nrm: personNrm,
+              tahun_anggaran: firstReal.tahun_anggaran
             }
           });
 

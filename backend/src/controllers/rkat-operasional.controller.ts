@@ -1,10 +1,14 @@
 import { Request, Response } from 'express';
 import prisma from '../utils/prisma';
 import { Prisma } from '@prisma/client';
+import { getFiscalYear } from '../middlewares/fiscalYear';
 
 export const getRkatOperasional = async (req: Request, res: Response) => {
   try {
-    const list = await prisma.rkatOperasional.findMany();
+    const fiscalYear = getFiscalYear(req);
+    const list = await prisma.rkatOperasional.findMany({
+      where: { tahun_anggaran: fiscalYear }
+    });
 
     const realizationMap: Record<string, { total: number; monthly: Record<string, number> }> = {};
     
@@ -22,6 +26,7 @@ export const getRkatOperasional = async (req: Request, res: Response) => {
       where: {
         debit: { gt: 0 },
         realisasi: {
+          tahun_anggaran: fiscalYear,
           rkat_id: { in: list.map((item: any) => item.id) }
         }
       },
@@ -79,6 +84,7 @@ export const getRkatOperasional = async (req: Request, res: Response) => {
 
 export const createRkatOperasional = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const { 
       no, nama, keterangan, coa_codes, volume, frekuensi, unit_cost, nilai_anggaran,
       target_jan, target_feb, target_mar, target_apr, target_mei, target_jun,
@@ -106,7 +112,8 @@ export const createRkatOperasional = async (req: Request, res: Response) => {
         target_sep: target_sep ? Number(target_sep) : null,
         target_okt: target_okt ? Number(target_okt) : null,
         target_nov: target_nov ? Number(target_nov) : null,
-        target_des: target_des ? Number(target_des) : null
+        target_des: target_des ? Number(target_des) : null,
+        tahun_anggaran: fiscalYear
       }
     });
 
@@ -180,6 +187,7 @@ export const deleteRkatOperasional = async (req: Request, res: Response) => {
 
 export const importRkatOperasional = async (req: Request, res: Response): Promise<void> => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const rawData: any[] = req.body;
     if (!Array.isArray(rawData)) {
       res.status(400).json({ status: 'error', message: 'Payload must be an array of objects.' });
@@ -223,9 +231,10 @@ export const importRkatOperasional = async (req: Request, res: Response): Promis
       const targetNov = parseVal(row.target_nov || row['target nov'] || row['november']);
       const targetDes = parseVal(row.target_des || row['target des'] || row['desember']);
 
-      // Look for match by no and nama
+      // Look for match by no and nama within fiscalYear
       const existing = await prisma.rkatOperasional.findFirst({
         where: {
+          tahun_anggaran: fiscalYear,
           OR: [
             { no: no && no !== "" ? no : undefined },
             { nama: nama }
@@ -312,7 +321,8 @@ export const importRkatOperasional = async (req: Request, res: Response): Promis
             target_sep: finalSep,
             target_okt: finalOkt,
             target_nov: finalNov,
-            target_des: finalDes
+            target_des: finalDes,
+            tahun_anggaran: fiscalYear
           }
         });
         updatedCount++;
@@ -338,7 +348,8 @@ export const importRkatOperasional = async (req: Request, res: Response): Promis
             target_sep: finalSep,
             target_okt: finalOkt,
             target_nov: finalNov,
-            target_des: finalDes
+            target_des: finalDes,
+            tahun_anggaran: fiscalYear
           }
         });
         insertedCount++;

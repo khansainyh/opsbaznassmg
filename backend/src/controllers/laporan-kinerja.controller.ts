@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import prisma from '../utils/prisma';
+import { DEFAULT_FISCAL_YEAR, getFiscalYear } from '../middlewares/fiscalYear';
 
 // Default COA Mappings for seeding
 // Default COA Mappings for seeding
@@ -76,15 +77,16 @@ const defaultMappings = [
   { tab: 'penyaluran', row_key: 'hak_pimpinan_apbd', row_label: 'Hak keuangan Pimpinan Baznas Dari APBD Kab/Kota', coa_codes: '5180103' }
 ];
 
-const ensureDefaultMappingsExist = async () => {
+const ensureDefaultMappingsExist = async (fiscalYear: number) => {
   const existingMappings = await prisma.laporanKinerjaMapping.findMany({
+    where: { tahun_anggaran: fiscalYear },
     select: { row_key: true }
   });
   const existingKeys = new Set(existingMappings.map(e => e.row_key));
   const missing = defaultMappings.filter(m => !existingKeys.has(m.row_key));
   if (missing.length > 0) {
     await prisma.laporanKinerjaMapping.createMany({
-      data: missing,
+      data: missing.map(m => ({ ...m, tahun_anggaran: fiscalYear })),
       skipDuplicates: true
     });
   }
@@ -93,8 +95,10 @@ const ensureDefaultMappingsExist = async () => {
 
 export const getLaporanKinerjaMappings = async (req: Request, res: Response) => {
   try {
-    await ensureDefaultMappingsExist();
+    const fiscalYear = getFiscalYear(req);
+    await ensureDefaultMappingsExist(fiscalYear);
     const mappings = await prisma.laporanKinerjaMapping.findMany({
+      where: { tahun_anggaran: fiscalYear },
       orderBy: [
         { tab: 'asc' },
         { row_key: 'asc' }
@@ -116,13 +120,14 @@ export const invalidateReportCache = () => {
 
 export const updateLaporanKinerjaMapping = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const { row_key, coa_codes, tab, row_label } = req.body;
     if (!row_key) {
       return res.status(400).json({ error: 'row_key is required' });
     }
 
     const mapping = await prisma.laporanKinerjaMapping.upsert({
-      where: { row_key },
+      where: { row_key_tahun_anggaran: { row_key, tahun_anggaran: fiscalYear } },
       update: { 
         coa_codes,
         ...(row_label && { row_label }),
@@ -132,7 +137,8 @@ export const updateLaporanKinerjaMapping = async (req: Request, res: Response) =
         row_key,
         row_label: row_label || row_key,
         tab: tab || 'pengumpulan',
-        coa_codes: coa_codes || ''
+        coa_codes: coa_codes || '',
+        tahun_anggaran: fiscalYear
       }
     });
 
@@ -146,11 +152,12 @@ export const updateLaporanKinerjaMapping = async (req: Request, res: Response) =
 
 export const getMuzakkiMunfiqLaporan = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const yearStr = req.query.year as string;
-    const year = yearStr ? parseInt(yearStr) : new Date().getFullYear();
+    const year = yearStr ? parseInt(yearStr) : fiscalYear;
     const isRefresh = req.query.refresh === 'true';
 
-    const cacheKey = `muzakki_munfiq_${year}`;
+    const cacheKey = `muzakki_munfiq_${fiscalYear}_${year}`;
     const cached = reportCache.get(cacheKey);
     if (!isRefresh && cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
       res.setHeader('X-Cache', 'HIT');
@@ -162,15 +169,16 @@ export const getMuzakkiMunfiqLaporan = async (req: Request, res: Response) => {
     const endDate = new Date(`${year}-12-31T23:59:59.999Z`);
 
     // Ensure mapping exists
-    await ensureDefaultMappingsExist();
+    await ensureDefaultMappingsExist(fiscalYear);
     const dbMappings = await prisma.laporanKinerjaMapping.findMany({
-      where: { tab: 'pengumpulan' },
+      where: { tab: 'pengumpulan', tahun_anggaran: fiscalYear },
       select: { row_key: true, row_label: true, coa_codes: true }
     });
 
     // Fetch all ZIS receipts within the year using select projection
     const receipts = await prisma.penerimaanZis.findMany({
       where: {
+        tahun_anggaran: fiscalYear,
         tanggal_pembayaran: {
           gte: startDate,
           lte: endDate
@@ -378,11 +386,12 @@ const cleanAddress = (addr: any): string => {
 
 export const getPenyaluranLaporan = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const yearStr = req.query.year as string;
-    const year = yearStr ? parseInt(yearStr) : new Date().getFullYear();
+    const year = yearStr ? parseInt(yearStr) : fiscalYear;
     const isRefresh = req.query.refresh === 'true';
 
-    const cacheKey = `penyaluran_${year}`;
+    const cacheKey = `penyaluran_${fiscalYear}_${year}`;
     const cached = reportCache.get(cacheKey);
     if (!isRefresh && cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
       res.setHeader('X-Cache', 'HIT');
@@ -394,12 +403,13 @@ export const getPenyaluranLaporan = async (req: Request, res: Response) => {
     const endDate = new Date(`${year}-12-31T23:59:59.999Z`);
 
     // Ensure mapping exists
-    await ensureDefaultMappingsExist();
+    await ensureDefaultMappingsExist(fiscalYear);
 
     // Parallelize all DB queries using Promise.all for maximum speed
     const [
       dbMappings,
-      dbPrograms,
+      dbProgramsRaw,
+      dbProgramRkats,
       realizedProposals,
       coaMappingRules,
       realisasiList,
@@ -408,14 +418,22 @@ export const getPenyaluranLaporan = async (req: Request, res: Response) => {
       dbMustahikMaster
     ] = await Promise.all([
       prisma.laporanKinerjaMapping.findMany({
-        where: { tab: 'penyaluran' },
+        where: { tab: 'penyaluran', tahun_anggaran: fiscalYear },
         select: { row_key: true, row_label: true, coa_codes: true }
       }),
       prisma.program.findMany({
         select: { code: true, budget_rkat: true, pilar_code: true }
       }),
+      prisma.programRkat.findMany({
+        where: { tahun_anggaran: fiscalYear },
+        select: { program_code: true, budget_rkat: true }
+      }),
       prisma.proposal.findMany({
         where: {
+          OR: [
+            { tahun_anggaran: fiscalYear },
+            { processed_year: fiscalYear }
+          ],
           status: {
             in: ['Selesai & Arsip', 'Realisasi Bantuan', 'Selesai', 'CAIR']
           },
@@ -435,10 +453,11 @@ export const getPenyaluranLaporan = async (req: Request, res: Response) => {
         }
       }),
       prisma.coaMappingRule.findMany({
+        where: { tahun_anggaran: fiscalYear },
         select: { program_code: true, asnaf_id: true, debit_coa_code: true }
       }),
       prisma.realisasi.findMany({
-        where: { proposal_id: { not: null } },
+        where: { proposal_id: { not: null }, tahun_anggaran: fiscalYear },
         select: {
           proposal_id: true,
           journalEntries: { select: { debit: true, coa_code: true } }
@@ -448,7 +467,7 @@ export const getPenyaluranLaporan = async (req: Request, res: Response) => {
         select: { id: true, nama: true, nik: true, alamat: true, kategori: true }
       }),
       prisma.penerimaanZis.findMany({
-        where: { muzakki_id: { not: null } },
+        where: { muzakki_id: { not: null }, tahun_anggaran: fiscalYear },
         select: { muzakki_id: true, rkat: { select: { kategori: true } } }
       }),
       prisma.mustahik.findMany({
@@ -456,6 +475,14 @@ export const getPenyaluranLaporan = async (req: Request, res: Response) => {
         select: { id: true, nama: true, nik: true, nrm: true, alamat: true, status_graduasi: true, created_at: true }
       })
     ]);
+
+    const rkatByProgCode = new Map(dbProgramRkats.map(r => [r.program_code, r.budget_rkat]));
+    const dbPrograms = dbProgramsRaw.map(p => ({
+      ...p,
+      budget_rkat: rkatByProgCode.has(p.code)
+        ? rkatByProgCode.get(p.code)!
+        : (fiscalYear === DEFAULT_FISCAL_YEAR ? (p.budget_rkat ?? 0) : 0)
+    }));
 
     // Pre-build Map lookups for O(1) realisasi & COA rules matching
     const realisasiMap = new Map<string, any>();
@@ -753,6 +780,7 @@ export const getPenyaluranLaporan = async (req: Request, res: Response) => {
     // Fetch Penerimaan ZIS receipts in the selected year to evaluate 5.11 and 5.12
     const receiptsInYear = await prisma.penerimaanZis.findMany({
       where: {
+        tahun_anggaran: fiscalYear,
         tanggal_pembayaran: {
           gte: startDate,
           lte: endDate
@@ -936,11 +964,12 @@ export const getPenyaluranLaporan = async (req: Request, res: Response) => {
 
 export const getPengumpulanLaporan = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const yearStr = req.query.year as string;
-    const year = yearStr ? parseInt(yearStr) : new Date().getFullYear();
+    const year = yearStr ? parseInt(yearStr) : fiscalYear;
     const isRefresh = req.query.refresh === 'true';
 
-    const cacheKey = `pengumpulan_${year}`;
+    const cacheKey = `pengumpulan_${fiscalYear}_${year}`;
     const cached = reportCache.get(cacheKey);
     if (!isRefresh && cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
       res.setHeader('X-Cache', 'HIT');
@@ -952,14 +981,16 @@ export const getPengumpulanLaporan = async (req: Request, res: Response) => {
     const endDate = new Date(`${year}-12-31T23:59:59.999Z`);
 
     // Ensure mapping exists
-    await ensureDefaultMappingsExist();
+    await ensureDefaultMappingsExist(fiscalYear);
     const dbMappings = await prisma.laporanKinerjaMapping.findMany({
-      where: { tab: 'pengumpulan' },
+      where: { tab: 'pengumpulan', tahun_anggaran: fiscalYear },
       select: { row_key: true, row_label: true, coa_codes: true }
     });
 
     // Fetch all RKAT Pengumpulan items from DB (used to override target budgets)
-    const dbRkatList = await prisma.rkatPengumpulan.findMany();
+    const dbRkatList = await prisma.rkatPengumpulan.findMany({
+      where: { tahun_anggaran: fiscalYear }
+    });
 
     // Map for fast O(1) lookup of RKAT items
     const dbRkatMap = new Map<string, any>();
@@ -971,6 +1002,7 @@ export const getPengumpulanLaporan = async (req: Request, res: Response) => {
     // Fetch all PenerimaanZis receipts within the year
     const receipts = await prisma.penerimaanZis.findMany({
       where: {
+        tahun_anggaran: fiscalYear,
         tanggal_pembayaran: {
           gte: startDate,
           lte: endDate

@@ -28,6 +28,8 @@ import laporanKinerjaRoutes from './routes/laporan-kinerja.route';
 import kategoriBiayaRoutes from './routes/kategori-biaya.route';
 import executiveDashboardRoutes from './routes/executive-dashboard.route';
 import penyaluranZisRoutes from './routes/penyaluran-zis.route';
+import fiscalWorkspaceRoutes from './routes/fiscal-workspace.route';
+import { fiscalYearMiddleware } from './middlewares/fiscalYear';
 
 
 dotenv.config();
@@ -42,6 +44,7 @@ app.use(compression({
 app.use(cors());
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
+app.use(fiscalYearMiddleware);
 
 // Default Route
 app.get('/', (req, res) => {
@@ -82,6 +85,7 @@ app.use('/api/laporan-kinerja', laporanKinerjaRoutes);
 app.use('/api/kategori-biaya', kategoriBiayaRoutes);
 app.use('/api/executive-dashboard', executiveDashboardRoutes);
 app.use('/api/penyaluran-zis', penyaluranZisRoutes);
+app.use('/api/workspaces', fiscalWorkspaceRoutes);
 
 
 

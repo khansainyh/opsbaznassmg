@@ -1,12 +1,45 @@
 import { Request, Response } from 'express';
+import { Prisma } from '@prisma/client';
 import prisma from '../utils/prisma';
+import { DEFAULT_FISCAL_YEAR, getFiscalYear } from '../middlewares/fiscalYear';
 
 export const getPrograms = async (req: Request, res: Response) => {
   try {
-    const programs = await prisma.program.findMany({
-      include: { pilar: true }
-    });
-    res.status(200).json(programs);
+    const fiscalYear = getFiscalYear(req);
+    const [programs, programRkats] = await Promise.all([
+      prisma.program.findMany({
+        include: { pilar: true }
+      }),
+      prisma.programRkat.findMany({
+        where: { tahun_anggaran: fiscalYear }
+      })
+    ]);
+
+    const rkatMap = new Map(programRkats.map(r => [r.program_code, r]));
+    const mapped = programs
+      .map(prog => {
+        const yr = rkatMap.get(prog.code);
+        if (yr && yr.is_active === false) return null;
+        if (fiscalYear === DEFAULT_FISCAL_YEAR) {
+          return {
+            ...prog,
+            name: yr?.name || prog.name,
+            tipe: yr?.tipe || prog.tipe,
+            budget_rkat: yr ? yr.budget_rkat : (prog.budget_rkat ?? 0),
+            rkat_details: yr ? yr.rkat_details : prog.rkat_details
+          };
+        }
+        return {
+          ...prog,
+          name: yr?.name || prog.name,
+          tipe: yr?.tipe || prog.tipe,
+          budget_rkat: yr ? yr.budget_rkat : 0,
+          rkat_details: yr ? yr.rkat_details : null
+        };
+      })
+      .filter(Boolean);
+
+    res.status(200).json(mapped);
   } catch (error) {
     res.status(500).json({ error: String(error) });
   }
@@ -14,18 +47,53 @@ export const getPrograms = async (req: Request, res: Response) => {
 
 export const createProgram = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const { code, pilar_code, name, budget_rkat, rkat_details, tipe } = req.body;
-    const program = await prisma.program.create({
-      data: { 
-        code, 
-        pilar_code, 
-        name, 
-        budget_rkat: budget_rkat ? parseInt(budget_rkat) : 0,
-        rkat_details: rkat_details || null,
-        tipe: tipe || "Konsumtif"
+    const parsedBudget = budget_rkat ? parseInt(budget_rkat) : 0;
+
+    const existing = await prisma.program.findUnique({ where: { code } });
+    const program = existing
+      ? existing
+      : await prisma.program.create({
+          data: {
+            code,
+            pilar_code,
+            name,
+            budget_rkat: fiscalYear === DEFAULT_FISCAL_YEAR ? parsedBudget : 0,
+            rkat_details: fiscalYear === DEFAULT_FISCAL_YEAR ? (rkat_details || null) : null,
+            tipe: tipe || 'Konsumtif'
+          }
+        });
+
+    const yearRkat = await prisma.programRkat.upsert({
+      where: {
+        program_code_tahun_anggaran: { program_code: code, tahun_anggaran: fiscalYear }
+      },
+      update: {
+        name,
+        tipe: tipe || 'Konsumtif',
+        budget_rkat: parsedBudget,
+        rkat_details: rkat_details === null || rkat_details === undefined ? Prisma.DbNull : rkat_details,
+        is_active: true
+      },
+      create: {
+        program_code: code,
+        tahun_anggaran: fiscalYear,
+        name,
+        tipe: tipe || 'Konsumtif',
+        budget_rkat: parsedBudget,
+        rkat_details: rkat_details === null || rkat_details === undefined ? Prisma.DbNull : rkat_details,
+        is_active: true
       }
     });
-    res.status(201).json(program);
+
+    res.status(201).json({
+      ...program,
+      name: yearRkat.name || program.name,
+      tipe: yearRkat.tipe || program.tipe,
+      budget_rkat: yearRkat.budget_rkat,
+      rkat_details: yearRkat.rkat_details
+    });
   } catch (error) {
     res.status(500).json({ error: String(error) });
   }
@@ -33,19 +101,77 @@ export const createProgram = async (req: Request, res: Response) => {
 
 export const updateProgram = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const code = req.params.code as string;
     const { pilar_code, name, budget_rkat, rkat_details, tipe } = req.body;
-    const program = await prisma.program.update({
-      where: { code },
-      data: { 
-        pilar_code, 
-        name, 
-        budget_rkat: budget_rkat !== undefined ? (budget_rkat ? parseInt(budget_rkat) : 0) : undefined,
-        rkat_details: rkat_details !== undefined ? rkat_details : undefined,
-        tipe: tipe !== undefined ? tipe : undefined
+    const parsedBudget = budget_rkat !== undefined ? (budget_rkat ? parseInt(budget_rkat) : 0) : undefined;
+
+    const baseProgram = await prisma.program.findUnique({ where: { code } });
+    if (!baseProgram) {
+      return res.status(404).json({ error: 'Program not found' });
+    }
+
+    let program = baseProgram;
+    if (fiscalYear === DEFAULT_FISCAL_YEAR) {
+      program = await prisma.program.update({
+        where: { code },
+        data: {
+          pilar_code,
+          name,
+          budget_rkat: parsedBudget,
+          rkat_details: rkat_details !== undefined ? rkat_details : undefined,
+          tipe: tipe !== undefined ? tipe : undefined
+        }
+      });
+    } else if (pilar_code !== undefined) {
+      program = await prisma.program.update({
+        where: { code },
+        data: { pilar_code }
+      });
+    }
+
+    const existingYr = await prisma.programRkat.findUnique({
+      where: {
+        program_code_tahun_anggaran: { program_code: code, tahun_anggaran: fiscalYear }
       }
     });
-    res.status(200).json(program);
+
+    const yearRkat = await prisma.programRkat.upsert({
+      where: {
+        program_code_tahun_anggaran: { program_code: code, tahun_anggaran: fiscalYear }
+      },
+      update: {
+        ...(name !== undefined && { name }),
+        ...(tipe !== undefined && { tipe }),
+        ...(parsedBudget !== undefined && { budget_rkat: parsedBudget }),
+        ...(rkat_details !== undefined && {
+          rkat_details: rkat_details === null ? Prisma.DbNull : rkat_details
+        }),
+        is_active: true
+      },
+      create: {
+        program_code: code,
+        tahun_anggaran: fiscalYear,
+        name: name ?? baseProgram.name,
+        tipe: tipe ?? baseProgram.tipe,
+        budget_rkat: parsedBudget ?? (fiscalYear === DEFAULT_FISCAL_YEAR ? (baseProgram.budget_rkat ?? 0) : 0),
+        rkat_details:
+          rkat_details !== undefined
+            ? (rkat_details === null ? Prisma.DbNull : rkat_details)
+            : existingYr?.rkat_details
+              ? (existingYr.rkat_details as Prisma.InputJsonValue)
+              : Prisma.DbNull,
+        is_active: true
+      }
+    });
+
+    res.status(200).json({
+      ...program,
+      name: yearRkat.name || program.name,
+      tipe: yearRkat.tipe || program.tipe,
+      budget_rkat: yearRkat.budget_rkat,
+      rkat_details: yearRkat.rkat_details
+    });
   } catch (error) {
     res.status(500).json({ error: String(error) });
   }
@@ -53,8 +179,24 @@ export const updateProgram = async (req: Request, res: Response) => {
 
 export const deleteProgram = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const code = req.params.code as string;
-    await prisma.program.delete({ where: { code } });
+    if (fiscalYear === DEFAULT_FISCAL_YEAR) {
+      await prisma.program.delete({ where: { code } });
+    } else {
+      await prisma.programRkat.upsert({
+        where: {
+          program_code_tahun_anggaran: { program_code: code, tahun_anggaran: fiscalYear }
+        },
+        update: { is_active: false, budget_rkat: 0, rkat_details: Prisma.DbNull },
+        create: {
+          program_code: code,
+          tahun_anggaran: fiscalYear,
+          budget_rkat: 0,
+          is_active: false
+        }
+      });
+    }
     res.status(204).send();
   } catch (error) {
     res.status(500).json({ error: String(error) });
@@ -71,6 +213,7 @@ const PILAR_NAME_MAP: Record<string, { name: string; category: string }> = {
 
 export const importPrograms = async (req: Request, res: Response): Promise<void> => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const rawData: any[] = req.body;
     if (!Array.isArray(rawData)) {
       res.status(400).json({ status: 'error', message: 'Payload must be an array of objects.' });
@@ -136,14 +279,21 @@ export const importPrograms = async (req: Request, res: Response): Promise<void>
       });
 
       if (existingProgram) {
-        await prisma.program.update({
-          where: { code: programCodeStr },
-          data: {
-            pilar_code: pilarCodeStr,
-            name: programNameStr,
-            budget_rkat: parsedBudget,
-            tipe: tipeProgramStr
-          }
+        if (fiscalYear === DEFAULT_FISCAL_YEAR) {
+          await prisma.program.update({
+            where: { code: programCodeStr },
+            data: {
+              pilar_code: pilarCodeStr,
+              name: programNameStr,
+              budget_rkat: parsedBudget,
+              tipe: tipeProgramStr
+            }
+          });
+        }
+        await prisma.programRkat.upsert({
+          where: { program_code_tahun_anggaran: { program_code: programCodeStr, tahun_anggaran: fiscalYear } },
+          update: { name: programNameStr, tipe: tipeProgramStr, budget_rkat: parsedBudget, is_active: true },
+          create: { program_code: programCodeStr, tahun_anggaran: fiscalYear, name: programNameStr, tipe: tipeProgramStr, budget_rkat: parsedBudget, is_active: true }
         });
         updatedPrograms++;
       } else {
@@ -152,9 +302,14 @@ export const importPrograms = async (req: Request, res: Response): Promise<void>
             code: programCodeStr,
             pilar_code: pilarCodeStr,
             name: programNameStr,
-            budget_rkat: parsedBudget,
+            budget_rkat: fiscalYear === DEFAULT_FISCAL_YEAR ? parsedBudget : 0,
             tipe: tipeProgramStr
           }
+        });
+        await prisma.programRkat.upsert({
+          where: { program_code_tahun_anggaran: { program_code: programCodeStr, tahun_anggaran: fiscalYear } },
+          update: { name: programNameStr, tipe: tipeProgramStr, budget_rkat: parsedBudget, is_active: true },
+          create: { program_code: programCodeStr, tahun_anggaran: fiscalYear, name: programNameStr, tipe: tipeProgramStr, budget_rkat: parsedBudget, is_active: true }
         });
         insertedPrograms++;
       }

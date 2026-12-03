@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import prisma from '../utils/prisma';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
+import { DEFAULT_FISCAL_YEAR, getFiscalYear } from '../middlewares/fiscalYear';
 
 export const lookupMuzakki = async (req: Request, res: Response): Promise<void> => {
   try {
@@ -68,6 +69,7 @@ export const lookupMuzakki = async (req: Request, res: Response): Promise<void> 
 
 export const approveBankJateng = async (req: Request, res: Response): Promise<void> => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const { transactions, bank_account_id, tanggal_pembayaran, is_transit_source, source_coa, selected_transit_id } = req.body;
     const isTransit = is_transit_source === true || is_transit_source === 'true' || source_coa === '49000001';
     // transactions: Array of { muzakki_id: string, nominal: number, keterangan: string }
@@ -91,10 +93,20 @@ export const approveBankJateng = async (req: Request, res: Response): Promise<vo
 
     // Process all in a transaction with extended timeout
     const results = await prisma.$transaction(async (tx) => {
-      const paramRkatZakatNo = await tx.systemParameter.findUnique({ where: { key: 'rkat_pengumpulan_no_zakat' } });
-      const paramRkatInfakNo = await tx.systemParameter.findUnique({ where: { key: 'rkat_pengumpulan_no_infak' } });
-      const paramCoaZakat = await tx.systemParameter.findUnique({ where: { key: 'coa_penerimaan_zakat' } });
-      const paramCoaInfak = await tx.systemParameter.findUnique({ where: { key: 'coa_penerimaan_infak' } });
+      const getParam = async (key: string) => {
+        if (fiscalYear !== DEFAULT_FISCAL_YEAR) {
+          const yp = await tx.systemParameterYear.findUnique({
+            where: { key_tahun_anggaran: { key, tahun_anggaran: fiscalYear } }
+          });
+          if (yp) return yp;
+        }
+        return tx.systemParameter.findUnique({ where: { key } });
+      };
+
+      const paramRkatZakatNo = await getParam('rkat_pengumpulan_no_zakat');
+      const paramRkatInfakNo = await getParam('rkat_pengumpulan_no_infak');
+      const paramCoaZakat = await getParam('coa_penerimaan_zakat');
+      const paramCoaInfak = await getParam('coa_penerimaan_infak');
 
       const rkatZakatNo = paramRkatZakatNo?.value || '3';
       const rkatInfakNo = paramRkatInfakNo?.value || '8';
@@ -103,6 +115,7 @@ export const approveBankJateng = async (req: Request, res: Response): Promise<vo
 
       const rkatZakat = await tx.rkatPengumpulan.findFirst({
         where: {
+          tahun_anggaran: fiscalYear,
           OR: [
             { no: rkatZakatNo },
             { nama_program: { contains: "Zakat Maal Perorangan via UPZ Pengumpulan" } }
@@ -111,6 +124,7 @@ export const approveBankJateng = async (req: Request, res: Response): Promise<vo
       });
       const rkatInfak = await tx.rkatPengumpulan.findFirst({
         where: {
+          tahun_anggaran: fiscalYear,
           OR: [
             { no: rkatInfakNo },
             { nama_program: { contains: "Infak/Sedekah Tidak Terikat via UPZ Pengumpulan" } }
@@ -130,6 +144,7 @@ export const approveBankJateng = async (req: Request, res: Response): Promise<vo
       // Count distinct batch names in this month/year to compute next batch number
       const existingRecords = await tx.penerimaanZis.findMany({
         where: {
+          tahun_anggaran: fiscalYear,
           no_kuitansi: {
             startsWith: prefix
           }
@@ -256,7 +271,8 @@ export const approveBankJateng = async (req: Request, res: Response): Promise<vo
           keterangan: formattedKeterangan,
           status_simba: 'PENDING',
           no_transaksi_simba: null,
-          transaksi_id: transaksi_id
+          transaksi_id: transaksi_id,
+          tahun_anggaran: fiscalYear
         });
 
         realisasiRecords.push({
@@ -264,7 +280,8 @@ export const approveBankJateng = async (req: Request, res: Response): Promise<vo
           rkat_id,
           tanggal: paymentDate,
           keterangan: formattedKeterangan,
-          nrm: selected_transit_id || null
+          nrm: selected_transit_id || null,
+          tahun_anggaran: fiscalYear
         });
 
         const debitCoaCode = isTransit ? '49000001' : bankAccount.coa_code;
@@ -359,7 +376,8 @@ export const approveBankJateng = async (req: Request, res: Response): Promise<vo
           tanggal_pembayaran: paymentDate,
           keterangan: failedKeterangan,
           status_simba: 'FAILED',
-          transaksi_id: null
+          transaksi_id: null,
+          tahun_anggaran: fiscalYear
         });
       }
 
@@ -426,9 +444,11 @@ export const approveBankJateng = async (req: Request, res: Response): Promise<vo
 
 export const getHistory = async (req: Request, res: Response): Promise<void> => {
   try {
+    const fiscalYear = getFiscalYear(req);
     // Backfill existing failed deduction records that have upz_id = null
     const unlinkedFailed = await prisma.penerimaanZis.findMany({
       where: {
+        tahun_anggaran: fiscalYear,
         upz_id: null,
         OR: [
           { status_simba: 'FAILED' },
@@ -465,6 +485,7 @@ export const getHistory = async (req: Request, res: Response): Promise<void> => 
 
     const history = await prisma.penerimaanZis.findMany({
       where: {
+        tahun_anggaran: fiscalYear,
         OR: [
           {
             no_kuitansi: {
@@ -497,6 +518,7 @@ export const getHistory = async (req: Request, res: Response): Promise<void> => 
 };
 
 export const deleteBatch = async (req: Request, res: Response): Promise<void> => {
+  const fiscalYear = getFiscalYear(req);
   const batchName = req.params.batchName as string;
   try {
     if (!batchName) {
@@ -507,6 +529,7 @@ export const deleteBatch = async (req: Request, res: Response): Promise<void> =>
     // Find all records in this batch
     const records = await prisma.penerimaanZis.findMany({
       where: {
+        tahun_anggaran: fiscalYear,
         OR: [
           { no_kuitansi: { startsWith: `${batchName} / ` } },
           { no_kuitansi: batchName }

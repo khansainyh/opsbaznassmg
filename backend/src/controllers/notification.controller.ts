@@ -1,8 +1,10 @@
 import { Request, Response } from 'express';
 import prisma from '../utils/prisma';
+import { getFiscalYear } from '../middlewares/fiscalYear';
 
 export const getMyNotifications = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const userId = req.params.userId as string;
 
     if (!userId) {
@@ -10,7 +12,7 @@ export const getMyNotifications = async (req: Request, res: Response) => {
     }
 
     const notifications = await prisma.notification.findMany({
-      where: { userId },
+      where: { userId, tahun_anggaran: fiscalYear },
       orderBy: { createdAt: 'desc' },
       take: 50,
     });
@@ -38,6 +40,7 @@ export const markAsRead = async (req: Request, res: Response) => {
 
 export const markAllAsRead = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const userId = req.params.userId as string;
 
     if (!userId) {
@@ -45,7 +48,7 @@ export const markAllAsRead = async (req: Request, res: Response) => {
     }
 
     await prisma.notification.updateMany({
-      where: { userId, isRead: false },
+      where: { userId, isRead: false, tahun_anggaran: fiscalYear },
       data: { isRead: true },
     });
 

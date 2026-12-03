@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import prisma from '../utils/prisma';
 import { Prisma } from '@prisma/client';
+import { getFiscalYear } from '../middlewares/fiscalYear';
 
 const defaultMappings = [
   {
@@ -97,7 +98,10 @@ const defaultMappings = [
 
 export const getPenerimaanMappings = async (req: Request, res: Response) => {
   try {
-    let list = await prisma.penerimaanMapping.findMany();
+    const fiscalYear = getFiscalYear(req);
+    let list = await prisma.penerimaanMapping.findMany({
+      where: { tahun_anggaran: fiscalYear }
+    });
     
     // Check if we have the old mappings
     const hasOldMappings = list.some(item => 
@@ -106,11 +110,11 @@ export const getPenerimaanMappings = async (req: Request, res: Response) => {
     
     // Auto-seed if empty or has old mappings
     if (list.length === 0 || hasOldMappings) {
-      await prisma.penerimaanMapping.deleteMany({});
+      await prisma.penerimaanMapping.deleteMany({ where: { tahun_anggaran: fiscalYear } });
       for (const item of defaultMappings) {
-        await prisma.penerimaanMapping.create({ data: item });
+        await prisma.penerimaanMapping.create({ data: { ...item, tahun_anggaran: fiscalYear } });
       }
-      list = await prisma.penerimaanMapping.findMany();
+      list = await prisma.penerimaanMapping.findMany({ where: { tahun_anggaran: fiscalYear } });
     }
     
     res.json({ status: 'success', data: list });
@@ -122,6 +126,7 @@ export const getPenerimaanMappings = async (req: Request, res: Response) => {
 
 export const createPenerimaanMapping = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const {
       kategori, persentase_amil, persentase_upz, persentase_baznas,
       persentase_salur_pembantuan, coa_debit_beban, coa_kredit_amil, coa_kredit_utang, coa_codes
@@ -137,7 +142,8 @@ export const createPenerimaanMapping = async (req: Request, res: Response) => {
         coa_debit_beban,
         coa_kredit_amil,
         coa_kredit_utang,
-        coa_codes: coa_codes || null
+        coa_codes: coa_codes || null,
+        tahun_anggaran: fiscalYear
       }
     });
 

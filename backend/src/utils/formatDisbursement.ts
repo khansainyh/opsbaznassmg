@@ -74,7 +74,8 @@ export function formatDisbursementKeterangan(proposal: ProposalForDisbursementKe
 /**
  * Resolves the appropriate debit COA code based on CoaMappingRule, proposal RKAT activity, and fund source (IST/ISTT/Zakat)
  */
-export async function resolveDisbursementCoa(proposal: any, account: any, db: any) {
+export async function resolveDisbursementCoa(proposal: any, account: any, db: any, fiscalYear?: number) {
+  const effectiveYear = fiscalYear || account?.tahun_anggaran || 2026;
   // 1. Determine Fund Source (ISTT / IST / ZAKAT / AMIL / APBD)
   let fundSource = 'ZAKAT';
   
@@ -113,8 +114,9 @@ export async function resolveDisbursementCoa(proposal: any, account: any, db: an
     }
   }
 
-  // 2. Query all rules from CoaMappingRule
+  // 2. Query all rules from CoaMappingRule for active fiscal year
   const rules = await db.coaMappingRule.findMany({
+    where: { tahun_anggaran: effectiveYear },
     include: { debitCoa: true, kreditCoa: true }
   });
 

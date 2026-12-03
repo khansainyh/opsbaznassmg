@@ -3,21 +3,25 @@ import prisma from '../utils/prisma';
 import { uploadToDrive, formatScanFileName } from '../utils/gdrive';
 import path from 'path';
 import { sendNotificationEmail } from '../utils/email';
+import { getFiscalYear, buildCarryOverWhere, SURAT_TERMINAL_STATUSES } from '../middlewares/fiscalYear';
 
 export const getSurats = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
+    const whereClause = buildCarryOverWhere(fiscalYear, SURAT_TERMINAL_STATUSES);
     const page = parseInt(req.query.page as string) || 1;
     const limit = parseInt(req.query.limit as string) || 50;
     const isPaginated = req.query.paginate === 'true' || req.query.page !== undefined;
 
     if (!isPaginated && req.query.all === 'true') {
-      const surats = await prisma.surat.findMany();
+      const surats = await prisma.surat.findMany({ where: whereClause });
       return res.status(200).json(surats);
     }
 
     const [total, surats] = await prisma.$transaction([
-      prisma.surat.count(),
+      prisma.surat.count({ where: whereClause }),
       prisma.surat.findMany({
+        where: whereClause,
         orderBy: { agenda_no: 'desc' },
         ...(isPaginated ? { skip: (page - 1) * limit, take: limit } : {})
       })
@@ -166,23 +170,27 @@ const buildCleanSuratPayload = (body: any, isUpdate = false) => {
 
 export const createSurat = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const payload = buildCleanSuratPayload(req.body, false);
+    payload.tahun_anggaran = fiscalYear;
 
-    // Auto-calculate next agenda_no if not explicitly provided
+    // Auto-calculate next agenda_no within active fiscalYear
     if (!payload.agenda_no) {
       const maxSurat = await prisma.surat.findFirst({
+        where: { tahun_anggaran: fiscalYear },
         orderBy: { agenda_no: 'desc' },
         select: { agenda_no: true }
       });
       payload.agenda_no = (maxSurat?.agenda_no || 0) + 1;
       if (payload.agenda_no <= 0) payload.agenda_no = 1;
     } else {
-      // Check if target agenda_no is used by another Surat; if so, reassign conflicting Surat to next free number
+      // Check if target agenda_no is used by another Surat in same fiscalYear
       const existingConflict = await prisma.surat.findFirst({
-        where: { agenda_no: payload.agenda_no }
+        where: { agenda_no: payload.agenda_no, tahun_anggaran: fiscalYear }
       });
       if (existingConflict) {
         const maxSurat = await prisma.surat.findFirst({
+          where: { tahun_anggaran: fiscalYear },
           orderBy: { agenda_no: 'desc' },
           select: { agenda_no: true }
         });
@@ -204,6 +212,7 @@ export const createSurat = async (req: Request, res: Response) => {
 
 export const updateSurat = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const id = req.params.id as string;
     const existingSurat = await prisma.surat.findUnique({ where: { id } });
     if (!existingSurat) {
@@ -212,16 +221,22 @@ export const updateSurat = async (req: Request, res: Response) => {
 
     const payload = buildCleanSuratPayload(req.body, true);
 
-    // If agenda_no is being updated to a number already held by another Surat, reassign the conflicting Surat
+    if (existingSurat.tahun_anggaran < fiscalYear && !existingSurat.processed_year) {
+      payload.processed_year = fiscalYear;
+    }
+
+    // If agenda_no is being updated to a number already held by another Surat in the same year, reassign conflict
     if (payload.agenda_no && payload.agenda_no !== existingSurat.agenda_no) {
       const existingConflict = await prisma.surat.findFirst({
         where: {
           agenda_no: payload.agenda_no,
+          tahun_anggaran: existingSurat.tahun_anggaran,
           NOT: { id }
         }
       });
       if (existingConflict) {
         const maxSurat = await prisma.surat.findFirst({
+          where: { tahun_anggaran: existingSurat.tahun_anggaran },
           orderBy: { agenda_no: 'desc' },
           select: { agenda_no: true }
         });
@@ -250,7 +265,8 @@ export const updateSurat = async (req: Request, res: Response) => {
           userId: kapel.id,
           title: 'Butuh Penugasan Undangan',
           message: `Ketua telah menyetujui surat undangan dari ${surat.nama_instansi || 'Instansi Terkait'}. Silakan lakukan penugasan staf.`,
-          link: '/persetujuan-kepala'
+          link: '/persetujuan-kepala',
+          tahun_anggaran: fiscalYear
         }));
 
         await prisma.notification.createMany({
@@ -325,7 +341,8 @@ export const updateSurat = async (req: Request, res: Response) => {
           userId,
           title: 'Penugasan Undangan Baru',
           message: `Anda ditugaskan oleh Kepala Pelaksana untuk menghadiri undangan dari ${surat.nama_instansi || 'Instansi Terkait'} pada ${surat.tanggal_acara ? new Date(surat.tanggal_acara).toLocaleDateString('id-ID') : '-'} jam ${surat.jam_acara || '-'}.`,
-          link: `/surat/${surat.id}`
+          link: `/surat/${surat.id}`,
+          tahun_anggaran: fiscalYear
         }));
 
         await prisma.notification.createMany({
@@ -421,6 +438,7 @@ export const deleteSurat = async (req: Request, res: Response) => {
 
 export const scanSurat = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const id = req.params.id as string;
     const file = req.file;
     const { gdrive_link } = req.body;
@@ -448,12 +466,20 @@ export const scanSurat = async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Harap upload file atau masukkan link Google Drive.' });
     }
 
+    const existingForYear = await prisma.surat.findUnique({
+      where: { id },
+      select: { tahun_anggaran: true, processed_year: true }
+    });
+
     const surat = await prisma.surat.update({
       where: { id },
       data: {
         file_gdrive_link: fileLinkToSave,
         ...(fileIdToSave ? { file_gdrive_id: fileIdToSave } : {}),
-        status: 'Review_Kabag_Admin'
+        status: 'Review_Kabag_Admin',
+        ...(existingForYear && existingForYear.tahun_anggaran < fiscalYear && !existingForYear.processed_year
+          ? { processed_year: fiscalYear }
+          : {})
       }
     });
 

@@ -27,6 +27,8 @@ export interface ProposalMemo {
   hasMemo: boolean;
   memoSource: string;
   status: string;
+  tahunAnggaran?: number;
+  processedYear?: number | null;
   fileGdriveLink?: string;
   keterangan?: string;
   rekomendasi?: string;

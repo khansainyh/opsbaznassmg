@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import prisma from '../utils/prisma';
+import { getFiscalYear } from '../middlewares/fiscalYear';
 
 const DEFAULT_CATEGORIES = [
   'Operasional Kantor',
@@ -13,17 +14,21 @@ const DEFAULT_CATEGORIES = [
 
 export const getKategoriBiaya = async (req: Request, res: Response) => {
   try {
-    let count = await prisma.kategoriBiaya.count();
+    const fiscalYear = getFiscalYear(req);
+    const count = await prisma.kategoriBiaya.count({
+      where: { tahun_anggaran: fiscalYear }
+    });
     
-    // Seed default categories if empty
+    // Seed default categories if empty for this year
     if (count === 0) {
       await prisma.kategoriBiaya.createMany({
-        data: DEFAULT_CATEGORIES.map(nama => ({ nama })),
+        data: DEFAULT_CATEGORIES.map(nama => ({ nama, tahun_anggaran: fiscalYear })),
         skipDuplicates: true
       });
     }
 
     const list = await prisma.kategoriBiaya.findMany({
+      where: { tahun_anggaran: fiscalYear },
       orderBy: { created_at: 'asc' }
     });
 
@@ -36,6 +41,7 @@ export const getKategoriBiaya = async (req: Request, res: Response) => {
 
 export const createKategoriBiaya = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const { nama } = req.body;
 
     if (!nama || !nama.trim()) {
@@ -44,7 +50,9 @@ export const createKategoriBiaya = async (req: Request, res: Response) => {
     }
 
     const existing = await prisma.kategoriBiaya.findUnique({
-      where: { nama: nama.trim() }
+      where: {
+        nama_tahun_anggaran: { nama: nama.trim(), tahun_anggaran: fiscalYear }
+      }
     });
 
     if (existing) {
@@ -53,7 +61,7 @@ export const createKategoriBiaya = async (req: Request, res: Response) => {
     }
 
     const created = await prisma.kategoriBiaya.create({
-      data: { nama: nama.trim() }
+      data: { nama: nama.trim(), tahun_anggaran: fiscalYear }
     });
 
     res.status(201).json({ status: 'success', data: created });

@@ -13,6 +13,7 @@ import type { ProposalMemo } from '@/src/data/proposalMemoData';
 import axios from 'axios';
 import Login from '@/src/pages/Login';
 import { useAuth } from '@/src/context/AuthContext';
+import { useFiscalYear } from '@/src/context/FiscalYearContext';
 import ReviewKabag from '@/src/pages/ReviewKabag';
 import MonitoringTugas from '@/src/pages/MonitoringTugas';
 import TimSurvei from '@/src/pages/TimSurvei';
@@ -45,10 +46,31 @@ import CatatMutasi from '@/src/pages/CatatMutasi';
 import LaporanKinerja from '@/src/pages/LaporanKinerja';
 import PengajuanOperasional from '@/src/pages/PengajuanOperasional';
 import PersetujuanOperasional from '@/src/pages/PersetujuanOperasional';
+import WorkspaceManagerModal from '@/src/components/WorkspaceManagerModal';
+import { CalendarDays, ChevronDown, X } from 'lucide-react';
+import { motion, AnimatePresence } from 'motion/react';
+import { cn } from '@/src/lib/utils';
 
 
 function App() {
   const { isAuthenticated, user } = useAuth();
+  const { fiscalYear, workspaces } = useFiscalYear();
+  const [showWorkspaceModal, setShowWorkspaceModal] = useState(false);
+  const [showWorkspaceNotice, setShowWorkspaceNotice] = useState(false);
+  const currentWorkspace = Array.isArray(workspaces)
+    ? workspaces.find((w) => w.year === fiscalYear)
+    : undefined;
+
+  useEffect(() => {
+    if (isAuthenticated && fiscalYear !== 2026) {
+      setShowWorkspaceNotice(true);
+      const timer = setTimeout(() => {
+        setShowWorkspaceNotice(false);
+      }, 5000);
+      return () => clearTimeout(timer);
+    }
+    setShowWorkspaceNotice(false);
+  }, [isAuthenticated, fiscalYear]);
   const [activeMenu, setActiveMenu] = useState(() => {
     return localStorage.getItem('activeMenu') || 'Input Proposal';
   });
@@ -64,9 +86,10 @@ function App() {
   });
   const [obsParamLoaded, setObsParamLoaded] = useState(false);
 
-  // Fetch obs_menu_enabled parameter — only on login/mount, NOT on menu change
+  // Fetch obs_menu_enabled parameter on login/mount or fiscalYear switch
   useEffect(() => {
     if (isAuthenticated) {
+      axios.defaults.headers.common['X-Fiscal-Year'] = String(fiscalYear);
       axios.get('/api/parameters/obs_menu_enabled')
         .then(res => {
           const isEnabled = res.data?.value === 'true';
@@ -88,7 +111,7 @@ function App() {
           setObsParamLoaded(true);
         });
     }
-  }, [isAuthenticated]);
+  }, [isAuthenticated, fiscalYear]);
 
   useEffect(() => {
     if (isAuthenticated && user && obsParamLoaded) {
@@ -133,7 +156,7 @@ function App() {
         { name: "Rekonsiliasi Mutasi", roles: ["Super_Admin", "Kabag_Pelaporan", "Staf_Pelaporan"] },
         { name: "Parameter Sistem", roles: ["Super_Admin", "Kabag_Pelaporan", "Staf_Pelaporan"] },
         { name: "User Management", roles: ["Super_Admin"] },
-        { name: "Audit Logs", roles: ["Super_Admin"] },
+        // Temporarily hidden: Audit Logs
         { name: "Ganti Password", roles: [
           "Super_Admin", "Ketua", "Wakil_Ketua_I", "Wakil_Ketua_II", "Wakil_Ketua_III", "Wakil_Ketua_IV",
           "Kabag_Administrasi", "Kabag_Pelaporan", "Kabag_Pengumpulan", "Kabag_Pendistribusian", "Kabag_Pendayagunaan",
@@ -157,6 +180,8 @@ function App() {
   }, [isAuthenticated, user, activeMenu, obsMenuEnabled, obsParamLoaded]);
 
   useEffect(() => {
+    if (!isAuthenticated) return;
+    axios.defaults.headers.common['X-Fiscal-Year'] = String(fiscalYear);
     axios.get('/api/pilars')
       .then(pilarRes => {
         const pilarList = pilarRes.data || [];
@@ -212,6 +237,8 @@ function App() {
                 approval_kabag: item.approval_kabag !== null ? item.approval_kabag : undefined,
                 rkatActivityId: item.rkat_activity_id || undefined,
                 mustahik: item.mustahik || null,
+                tahunAnggaran: item.tahun_anggaran ?? 2026,
+                processedYear: item.processed_year ?? null,
                 updatedAt: item.updated_at || '',
                 tanggalPencairan: item.tanggal_pencairan_real ? new Date(item.tanggal_pencairan_real).toISOString().split('T')[0] : (item.tanggal_realisasi ? new Date(item.tanggal_realisasi).toISOString().split('T')[0] : (item.status && (item.status.toLowerCase().includes('cair') || item.status.toLowerCase().includes('realisasi') || item.status.toLowerCase().includes('simba') || item.status.toLowerCase().includes('arsip') || item.status.toLowerCase().includes('selesai')) && item.updated_at ? new Date(item.updated_at).toISOString().split('T')[0] : '')),
                 tanggalRealisasi: item.tanggal_pencairan_real ? new Date(item.tanggal_pencairan_real).toISOString().split('T')[0] : (item.tanggal_realisasi ? new Date(item.tanggal_realisasi).toISOString().split('T')[0] : undefined),
@@ -297,6 +324,8 @@ function App() {
               volume: item.volume || 1,
               rekomendasi_unit_cost: item.rekomendasi_unit_cost || undefined,
               mustahik_id: item.mustahik_id || null,
+              tahunAnggaran: item.tahun_anggaran ?? 2026,
+              processedYear: item.processed_year ?? null,
               updatedAt: item.updated_at || '',
               tanggalPencairan: item.tanggal_pencairan_real ? new Date(item.tanggal_pencairan_real).toISOString().split('T')[0] : (item.tanggal_realisasi ? new Date(item.tanggal_realisasi).toISOString().split('T')[0] : (item.status && (item.status.toLowerCase().includes('cair') || item.status.toLowerCase().includes('realisasi') || item.status.toLowerCase().includes('simba') || item.status.toLowerCase().includes('arsip') || item.status.toLowerCase().includes('selesai')) && item.updated_at ? new Date(item.updated_at).toISOString().split('T')[0] : '')),
               tanggalRealisasi: item.tanggal_pencairan_real ? new Date(item.tanggal_pencairan_real).toISOString().split('T')[0] : (item.tanggal_realisasi ? new Date(item.tanggal_realisasi).toISOString().split('T')[0] : undefined),
@@ -337,12 +366,14 @@ function App() {
           kategori: item.kategori || '',
           tanggalAcara: item.tanggal_acara || '',
           jamAcara: item.jam_acara || '',
-          assigned_staff: item.assigned_staff || []
+          assigned_staff: item.assigned_staff || [],
+          tahunAnggaran: item.tahun_anggaran ?? 2026,
+          processedYear: item.processed_year ?? null
         }));
         setSurats(mappedSurats);
       })
       .catch(console.error);
-  }, []);
+  }, [isAuthenticated, fiscalYear]);
 
   const handleUpdateProposals = (newData: ProposalMemo[]) => {
     setProposals(newData);
@@ -404,28 +435,91 @@ function App() {
         obsMenuEnabled={obsMenuEnabled}
       />
       
-      <main className="flex-1 flex flex-col h-full overflow-hidden relative w-full">
-        {/* Desktop Notification Bell */}
-        <div className="absolute top-6 right-8 z-50 hidden xl:block">
-          <NotificationBell />
-        </div>
-
-        {/* Mobile Header */}
-        <header className="xl:hidden bg-white border-b border-primary/10 px-4 py-3 flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2">
-            <img src="/LogoBAZNASHUB.svg" className="size-10 object-contain" alt="BAZNAS Logo" />
-            <span className="font-bold text-slate-900 text-sm">BAZNAS OPERATIONAL HUB</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <NotificationBell />
-            <button 
-              onClick={() => setIsSidebarOpen(true)}
-              className="p-2 bg-slate-50 text-slate-600 rounded-lg"
+      <main key={fiscalYear} className="flex-1 flex flex-col h-full overflow-hidden relative w-full">
+        <AnimatePresence>
+          {showWorkspaceNotice && fiscalYear !== 2026 && (
+            <motion.div
+              initial={{ opacity: 0, x: 100 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: 100 }}
+              className="fixed top-20 right-6 z-[100] flex flex-col gap-2 shrink-0 w-80 shadow-2xl"
             >
-              <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="18" y2="18"/></svg>
+              <div className="p-4 rounded-xl flex items-start gap-3 border shadow-sm bg-amber-50 border-amber-200 text-amber-800">
+                <CalendarDays className="size-5 shrink-0 text-amber-600" />
+                <div className="flex-1">
+                  <p className="text-sm font-bold mb-1">Mode Ruang Tahun {fiscalYear}</p>
+                  <p className="text-xs font-medium leading-relaxed">
+                    Data transaksi, RKAT, &amp; saldo terpisah dari tahun sebelumnya (Proposal/Surat/Pengajuan 2026 yang belum selesai tetap tampil untuk dilanjutkan).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowWorkspaceNotice(false)}
+                  className="shrink-0 p-1 hover:bg-black/5 rounded-md cursor-pointer"
+                  title="Tutup notifikasi"
+                >
+                  <X className="size-3" />
+                </button>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+        <div className="relative flex-1 flex flex-col overflow-hidden">
+          {/* Desktop Floating Ruang Tahun & Notification Controls */}
+          <div className="absolute top-4 right-6 z-50 hidden xl:flex items-center gap-1.5 bg-white/95 backdrop-blur-md border border-slate-200/80 shadow-lg shadow-slate-900/5 rounded-2xl px-2 py-1">
+            <button
+              type="button"
+              onClick={() => setShowWorkspaceModal(true)}
+              title="Ganti Ruang Tahun Anggaran"
+              className={cn(
+                "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-extrabold transition-all cursor-pointer",
+                fiscalYear !== 2026
+                  ? "bg-amber-50 text-amber-900 border border-amber-200 hover:bg-amber-100"
+                  : "bg-slate-50/80 text-slate-700 border border-slate-200/80 hover:bg-primary/10 hover:text-primary hover:border-primary/20"
+              )}
+            >
+              <CalendarDays className={cn("size-3.5", fiscalYear !== 2026 ? "text-amber-600" : "text-primary")} />
+              <span>Ruang {fiscalYear}</span>
+              {currentWorkspace && !currentWorkspace.is_active && (
+                <span className="size-1.5 rounded-full bg-amber-500" title="Mode Persiapan" />
+              )}
+              <ChevronDown className="size-3.5 text-slate-400" />
             </button>
+            <div className="h-5 w-px bg-slate-200" />
+            <NotificationBell />
           </div>
-        </header>
+
+          {/* Mobile Header */}
+          <header className="xl:hidden bg-white border-b border-primary/10 px-4 py-3 flex items-center justify-between shrink-0">
+            <div className="flex items-center gap-2">
+              <img src="/LogoBAZNASHUB.svg" className="size-10 object-contain" alt="BAZNAS Logo" />
+              <span className="font-bold text-slate-900 text-sm">BAZNAS OPERATIONAL HUB</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowWorkspaceModal(true)}
+                title="Ganti Ruang Tahun Anggaran"
+                className={cn(
+                  "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-extrabold border transition-all cursor-pointer",
+                  fiscalYear !== 2026
+                    ? "bg-amber-50 text-amber-900 border-amber-200"
+                    : "bg-slate-50 text-slate-700 border-slate-200"
+                )}
+              >
+                <CalendarDays className={cn("size-3.5", fiscalYear !== 2026 ? "text-amber-600" : "text-primary")} />
+                <span>{fiscalYear}</span>
+                <ChevronDown className="size-3 text-slate-400" />
+              </button>
+              <NotificationBell />
+              <button 
+                onClick={() => setIsSidebarOpen(true)}
+                className="p-2 bg-slate-50 text-slate-600 rounded-lg"
+              >
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="18" y2="18"/></svg>
+              </button>
+            </div>
+          </header>
 
         {activeMenu === 'Dashboard' ? (
           <ExecutiveDashboard />
@@ -563,7 +657,12 @@ function App() {
             <p className="text-sm">Halaman ini masih dalam tahap pengembangan.</p>
           </div>
         )}
+        </div>
       </main>
+      <WorkspaceManagerModal
+        isOpen={showWorkspaceModal}
+        onClose={() => setShowWorkspaceModal(false)}
+      />
     </div>
   );
 }

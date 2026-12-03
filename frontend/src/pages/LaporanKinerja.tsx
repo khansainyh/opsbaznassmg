@@ -22,6 +22,7 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import { cn } from '../lib/utils';
 import { useAuth } from '../context/AuthContext';
+import { useFiscalYear } from '../context/FiscalYearContext';
 import { useWindowFocusRefetch } from '../hooks/useWindowFocusRefetch';
 
 // Helper to format currency in IDR
@@ -57,8 +58,13 @@ const formatNumber = (val: number) => {
 
 export default function LaporanKinerja() {
   const { user } = useAuth();
+  const { fiscalYear } = useFiscalYear();
   const [activeTab, setActiveTab] = useState<'pengumpulan' | 'penyaluran'>('pengumpulan');
-  const [selectedYear, setSelectedYear] = useState<number>(new Date().getFullYear());
+  const [selectedYear, setSelectedYear] = useState<number>(fiscalYear);
+
+  useEffect(() => {
+    setSelectedYear(fiscalYear);
+  }, [fiscalYear]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');

@@ -1,17 +1,20 @@
 import { Request, Response } from 'express';
 import prisma from '../utils/prisma';
+import { DEFAULT_FISCAL_YEAR, getFiscalYear } from '../middlewares/fiscalYear';
 
 export const getExecutiveDashboardData = async (req: Request, res: Response) => {
   try {
+    const fiscalYear = getFiscalYear(req);
     const yearStr = req.query.year as string;
-    const year = yearStr ? parseInt(yearStr, 10) : new Date().getFullYear();
+    const year = yearStr ? parseInt(yearStr, 10) : fiscalYear;
 
     const startDate = new Date(`${year}-01-01T00:00:00.000Z`);
     const endDate = new Date(`${year}-12-31T23:59:59.999Z`);
 
-    // 1. Total Pengumpulan ZIS (from PenerimaanZis in the given year)
+    // 1. Total Pengumpulan ZIS (from PenerimaanZis in the active fiscal year)
     const pengumpulanAgg = await prisma.penerimaanZis.aggregate({
       where: {
+        tahun_anggaran: fiscalYear,
         tanggal_pembayaran: {
           gte: startDate,
           lte: endDate,
@@ -25,11 +28,12 @@ export const getExecutiveDashboardData = async (req: Request, res: Response) => 
 
     // Sum Target Pengumpulan from RkatPengumpulan
     const rkatPengumpulanSum = await prisma.rkatPengumpulan.aggregate({
+      where: { tahun_anggaran: fiscalYear },
       _sum: {
         nilai_anggaran: true,
       },
     });
-    const pengumpulanTarget = Number(rkatPengumpulanSum._sum.nilai_anggaran || 18000000000); // fallback to 18M
+    const pengumpulanTarget = Number(rkatPengumpulanSum._sum.nilai_anggaran || (fiscalYear === DEFAULT_FISCAL_YEAR ? 18000000000 : 0));
 
     // 2. Total Penyaluran (from Proposal where status in finished statuses in the given year)
     const finishedStatuses = [
@@ -43,6 +47,10 @@ export const getExecutiveDashboardData = async (req: Request, res: Response) => 
     ];
     const penyaluranAgg = await prisma.proposal.aggregate({
       where: {
+        OR: [
+          { tahun_anggaran: fiscalYear },
+          { processed_year: fiscalYear },
+        ],
         status: {
           in: finishedStatuses,
         },
@@ -61,25 +69,41 @@ export const getExecutiveDashboardData = async (req: Request, res: Response) => 
     const penyaluranRealisasi = Number(penyaluranAgg._sum.nominal || 0);
     const penyaluranCount = penyaluranAgg._count.id || 0;
 
-    // Sum Target Penyaluran from Program budget_rkat
-    const programPenyaluranSum = await prisma.program.aggregate({
-      _sum: {
-        budget_rkat: true,
-      },
+    // Sum Target Penyaluran from ProgramRkat (fallback to Program for 2026)
+    const programRkats = await prisma.programRkat.findMany({
+      where: { tahun_anggaran: fiscalYear },
     });
-    const penyaluranTarget = Number(programPenyaluranSum._sum.budget_rkat || 16200000000); // fallback to 16.2M
+    const rkatByProg = new Map(programRkats.map((r) => [r.program_code, r]));
 
-    // Sisa Anggaran connected to sum of BankAccount balances
-    const bankAccounts = await prisma.bankAccount.findMany();
+    const allProgramsBase = await prisma.program.findMany({
+      include: { pilar: true },
+    });
+    const effectivePrograms = allProgramsBase.map((p) => {
+      const yr = rkatByProg.get(p.code);
+      return {
+        ...p,
+        name: yr?.name || p.name,
+        budget_rkat: yr ? yr.budget_rkat : fiscalYear === DEFAULT_FISCAL_YEAR ? (p.budget_rkat ?? 0) : 0,
+        rkat_details: yr ? yr.rkat_details : fiscalYear === DEFAULT_FISCAL_YEAR ? p.rkat_details : null,
+      };
+    });
+    const sumProgTarget = effectivePrograms.reduce((sum, p) => sum + (p.budget_rkat || 0), 0);
+    const penyaluranTarget = sumProgTarget > 0 ? sumProgTarget : (fiscalYear === DEFAULT_FISCAL_YEAR ? 16200000000 : 0);
+
+    // Sisa Anggaran connected to sum of BankAccount balances for active fiscalYear
+    const bankAccounts = await prisma.bankAccount.findMany({
+      where: { tahun_anggaran: fiscalYear },
+    });
     const sisaAnggaranNilai = bankAccounts.reduce((sum, acc) => sum + Number(acc.saldo || 0), 0);
 
-    // 3. Tren Bulanan (Jan - Des) for current year
+    // 3. Tren Bulanan (Jan - Des) for current fiscal year
     const monthlyPengumpulan = await prisma.$queryRaw<
       { month: number; total: number }[]
     >`
       SELECT MONTH(tanggal_pembayaran) as month, SUM(nominal) as total
       FROM PenerimaanZis
-      WHERE tanggal_pembayaran >= ${startDate} AND tanggal_pembayaran <= ${endDate}
+      WHERE tahun_anggaran = ${fiscalYear}
+        AND tanggal_pembayaran >= ${startDate} AND tanggal_pembayaran <= ${endDate}
       GROUP BY MONTH(tanggal_pembayaran)
     `;
 
@@ -88,12 +112,14 @@ export const getExecutiveDashboardData = async (req: Request, res: Response) => 
     >`
       SELECT MONTH(COALESCE(tanggal_pencairan, updated_at, tanggal_masuk)) as month, SUM(nominal) as total
       FROM Proposal
-      WHERE status IN ('Selesai & Arsip', 'Selesai', 'Realisasi Bantuan', 'Antrean Arsip', 'Antrean_Arsip', 'Arsip', 'CAIR')
+      WHERE (tahun_anggaran = ${fiscalYear} OR processed_year = ${fiscalYear})
+        AND status IN ('Selesai & Arsip', 'Selesai', 'Realisasi Bantuan', 'Antrean Arsip', 'Antrean_Arsip', 'Arsip', 'CAIR')
         AND COALESCE(tanggal_pencairan, updated_at, tanggal_masuk) >= ${startDate} AND COALESCE(tanggal_pencairan, updated_at, tanggal_masuk) <= ${endDate}
       GROUP BY MONTH(COALESCE(tanggal_pencairan, updated_at, tanggal_masuk))
     `;
 
     const targetSums = await prisma.rkatPengumpulan.aggregate({
+      where: { tahun_anggaran: fiscalYear },
       _sum: {
         target_jan: true,
         target_feb: true,
@@ -150,12 +176,14 @@ export const getExecutiveDashboardData = async (req: Request, res: Response) => 
       },
     });
 
-    const allPrograms = await prisma.program.findMany({
-      include: { pilar: true }
-    });
+    const allPrograms = effectivePrograms;
 
     const allProposals = await prisma.proposal.findMany({
       where: {
+        OR: [
+          { tahun_anggaran: fiscalYear },
+          { processed_year: fiscalYear },
+        ],
         status: {
           not: 'Ditolak'
         },
@@ -245,7 +273,11 @@ export const getExecutiveDashboardData = async (req: Request, res: Response) => 
     };
 
     const proporsiPilar = dbPilars.map((pilar) => {
-      const target = pilar.programs.reduce((sum, prog) => sum + (prog.budget_rkat || 0), 0);
+      const target = pilar.programs.reduce((sum, prog) => {
+        const yr = rkatByProg.get(prog.code);
+        const val = yr ? yr.budget_rkat : (fiscalYear === DEFAULT_FISCAL_YEAR ? (prog.budget_rkat || 0) : 0);
+        return sum + val;
+      }, 0);
       let realisasi = 0;
       let penerima = 0;
 

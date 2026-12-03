@@ -28,6 +28,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import axios from 'axios';
+import { useFiscalYear } from '../context/FiscalYearContext';
 import { cn } from '../lib/utils';
 
 // ─── Helpers ────────────────────────────────────────────────
@@ -136,11 +137,16 @@ function DashboardSkeleton() {
 
 // ─── Main Component ─────────────────────────────────────────
 export default function ExecutiveDashboard() {
+  const { fiscalYear } = useFiscalYear();
   const [liveData, setLiveData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
+  const [selectedYear, setSelectedYear] = useState(fiscalYear);
   const [activePilar, setActivePilar] = useState<any>(null);
+
+  useEffect(() => {
+    setSelectedYear(fiscalYear);
+  }, [fiscalYear]);
 
   const fetchDashboardData = useCallback(async (year: number) => {
     setLoading(true);
